@@ -2,15 +2,15 @@
 
 ## 1. Purpose and format scope
 
-QNX 6 Power-Safe filesystem, distinct from QNX4. This repository is the designated independent implementation home for InfiltratorOS. **Documentation and migration scaffold only: no independent runtime provider or release is present.**
+QNX 6 Power-Safe filesystem, distinct from QNX4. This repository is the designated independent implementation home for InfiltratorOS. **Independent native read-only Common V2 development provider; the ordinary Power-Safe little-/big-endian layouts and Audi MMI layout are modes of this single provider.**
 
 ## 2. On-disk architecture and invariants
 
-Superblock selection, byte order, snapshot consistency, inode trees, block mapping and checksums determine the readable state. Do not mix roots from conflicting generations or assume both superblocks describe the same snapshot. These are design requirements for the native implementation, not claims about code already present in this repository.
+Superblock selection, byte order, snapshot consistency, inode trees, block mapping and checksums determine the readable state. Do not mix roots from conflicting generations or assume both superblocks describe the same snapshot. The current native reader implements a bounded subset of these invariants; full mutation and recovery are not yet implemented.
 
 ## 3. Common V2 implementation and capabilities
 
-No local Common V2 implementation or advertised operation set has yet been qualified. The target entry point is `infiltrator_filesystem_api_v2`, using bounded, partition-relative host I/O. Implement native probe first, then mount, stat, enumeration, read and volume query where applicable. Consumers must negotiate supported groups and profiles; an unsupported operation must not report success or delegate to a private driver.
+The native engine in [qnx6.c](native/filesystems/qnx6/qnx6.c) selects matching CRC-verified superblock pairs by committed serial and validates native inode and long-name trees. Its descriptor exports CORE probe, mount/unmount, stat, list and read; VOLUME query; and METADATA mode and readlink. It advertises hosted and freestanding profiles, using bounded partition-relative host I/O. There is no write, format, allocation-map, repair or defragmentation callback. Consumers must negotiate actual operation masks.
 
 ## 4. Integrity, mutation, allocation and recovery
 
@@ -18,11 +18,11 @@ Mutation, formatting, check/repair and DEFRAG map/plan/execute/verify/recover re
 
 ## 5. Build, installation and release
 
-The target installation is `/System/Filesystems/QNX6.so` and `/System/Resources/Documentation/Filesystem-QNX6.pdf`. Neither file is currently distributed by this repository. Once the implementation qualifies, the intended release is a portable amd64 DEB and CPU-native source-first RUN, with GitHub's automatic source archive. No install or build command is advertised before an executable build exists.
+With the CI-pinned Common headers available, `make carrier` produces the hosted carrier with embedded freestanding ELF, and `make check` exercises both profiles. The intended installation is `/System/Filesystems/QNX6.so` and `/System/Resources/Documentation/Filesystem-QNX6.pdf`. The release policy is a portable amd64 DEB and CPU-native source-first RUN plus GitHub's automatic source archive. The presence of development build targets is not proof of a published runtime package.
 
 ## 6. Qualification and limitations
 
-Independent QNX6 images, conflicting superblocks, invalid checksums and interrupted publication. Compare independent payloads and unchanged-image hashes; inject truncation, corruption and I/O faults. Establish exact-revision ABI, hosted and import-free freestanding qualification, then independently test BOOT and kernel integration. No local build, runtime or packaging qualification is claimed.
+Hosted and firmware reader and sanitizer qualification was recorded in [run 45947389041](https://github.com/Infiltrator-Projects/Filesystem-QNX6/actions/runs/45947389041), using byte-authored fixtures, not independent historical media. Real-media exchange, physical BOOT, bitmap ownership reconciliation, sparse semantics, writable transactions and production release qualification remain outstanding; see the migration record.
 
 ## 7. Technical references and provenance
 
@@ -35,4 +35,4 @@ Independent QNX6 images, conflicting superblocks, invalid checksums and interrup
 - [Project philosophy](docs/PHILOSOPHY.md)
 - [Common ABI](https://github.com/Infiltrator-Projects/Libraries)
 
-Preserve inherited notices and licences on source extraction; new project-authored code uses GPL-3.0-or-later. The [technical reference](docs/QNX6-TECHNICAL-REFERENCE.md) expands original-format research. installation remains pending. Central code or test results are not evidence of an independent provider.
+Preserve inherited notices and licences on source extraction; new project-authored code uses GPL-3.0-or-later. The [technical reference](docs/QNX6-TECHNICAL-REFERENCE.md) expands original-format research. Production installation and release evidence must be checked separately. Central code or test results are not evidence of an independent provider.
