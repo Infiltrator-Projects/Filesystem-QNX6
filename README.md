@@ -1,5 +1,7 @@
 # Filesystem-QNX6
 
+[v0.1.0 runtime release](https://github.com/Infiltrator-Projects/Filesystem-QNX6/releases/tag/v0.1.0) is published with the amd64 DEB and native RUN. Published release scope is distinct from subsequent main-branch changes and further qualification.
+
 ## 1. Purpose and format scope
 
 QNX 6 Power-Safe filesystem, distinct from QNX4. This repository is the designated independent implementation home for InfiltratorOS. **Independent native read-only Common V2 development provider; the ordinary Power-Safe little-/big-endian layouts and Audi MMI layout are modes of this single provider.**
