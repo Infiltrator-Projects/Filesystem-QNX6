@@ -15,4 +15,4 @@ read-only and sanitizer qualification
 Independent
 real-media comparison, native firmware boot, bitmap ownership
 reconciliation, sparse semantics, writable transactions, formatting,
-defragmentation and publication are outstanding and not advertised.
+defragmentation are outstanding and not advertised. [Published v0.1.0](https://github.com/Infiltrator-Projects/Filesystem-QNX6/releases/tag/v0.1.0) contains the amd64 DEB and native RUN; further capability qualification remains separate.
