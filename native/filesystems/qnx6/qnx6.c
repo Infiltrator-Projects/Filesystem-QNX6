@@ -331,6 +331,34 @@ static int map_impl(void *handle,const char *path,uint64_t first,IfsFsExtentV2 *
     *written=count;
     return count?IFS_FS_OK:IFS_FS_END;
 }
+#include "power.h"
+static int check_impl(void *handle,uint32_t flags,uint64_t *errors)
+{
+    if(!errors||flags)return IFS_FS_INVALID;
+    *errors=0;Volume *v=mounted(handle);if(!v)return IFS_FS_INVALID;
+    Pair *p=alloc(v,sizeof(*p));if(!p)return IFS_FS_NO_MEMORY;
+    int rc=read_pair(v,p);
+    if(!rc&&p->repair)rc=IFS_FS_CORRUPT;
+    if(rc==IFS_FS_CORRUPT)*errors=1;
+    drop(v,p);return rc;
+}
+static uint32_t state_of(const void *context,uint64_t b)
+{
+    const View *m=context;
+    return bit(m->bits,(unsigned)b)?IFS_FS_SPACE_ALLOCATED:IFS_FS_SPACE_FREE;
+}
+static int space_impl(void *handle,uint64_t cursor,IfsFsAllocationRangeV2 *out,
+                      uint32_t capacity,uint32_t *written)
+{
+    if(!written)return IFS_FS_INVALID;
+    *written=0;
+    Volume *v=mounted(handle);if(!v)return IFS_FS_INVALID;
+    Pair *p=alloc(v,sizeof(*p));if(!p)return IFS_FS_NO_MEMORY;
+    int rc=read_pair(v,p);
+    if(!rc)rc=ifs_fs_block_map_page_v2(&v->host,FIRST,p->live.blocks,B,&p->live,
+                                        state_of,cursor,out,capacity,written);
+    drop(v,p);return rc;
+}
 #define WRAP(name,args,call) static int name args{if(!enter())return IFS_FS_BUSY;return leave(call);}
 WRAP(probe,(const IfsFsHostRuntimeV2 *h,uint32_t *v),probe_impl(h,v))
 WRAP(mount,(const IfsFsHostRuntimeV2 *h,void **p,IfsFsVolumeInfoV2 *o),mount_impl(h,p,o))
@@ -341,6 +369,11 @@ WRAP(read_path,(void *p,const char *s,uint64_t a,void *b,uint32_t n),read_impl(p
 WRAP(readlink_path,(void *p,const char *s,char *b,uint32_t c,uint32_t *n),readlink_impl(p,s,b,c,n))
 WRAP(query,(void *p,IfsFsVolumeInfoV2 *o),query_impl(p,o))
 WRAP(metadata,(void *p,const char *s,IfsFsMetadataV2 *o),metadata_impl(p,s,o))
+WRAP(format_volume,(const IfsFsHostRuntimeV2*h,uint32_t v,const char*l,uint32_t f),format_impl(h,v,l,f))
+WRAP(check_volume,(void*h,uint32_t f,uint64_t*n),check_impl(h,f,n))
+WRAP(space_map,(void*h,uint64_t a,IfsFsAllocationRangeV2*out,uint32_t n,uint32_t*w),space_impl(h,a,out,n,w))
+static const IfsFsAllocationOpsV2 allocation_ops={
+    .header={2,sizeof(allocation_ops),IFS_FS_GROUP_ALLOCATION,0,IFS_FS_ALLOCATION_MAP},.map=space_map};
 WRAP(file_map,(void*h,const char*p,uint64_t a,IfsFsExtentV2*out,uint32_t n,uint32_t*w),map_impl(h,p,a,out,n,w))
 static const IfsFsDefragOpsV2 defrag_ops={
     .header={2,sizeof(defrag_ops),IFS_FS_GROUP_DEFRAG,0,IFS_FS_DEFRAG_MAP},
@@ -348,15 +381,18 @@ static const IfsFsDefragOpsV2 defrag_ops={
 static const IfsFsCoreOpsV2 core={
  .header={2,sizeof(core),IFS_FS_GROUP_CORE,0,IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|IFS_FS_CORE_STAT|IFS_FS_CORE_LIST|IFS_FS_CORE_READ},
  .probe=probe,.mount=mount,.unmount=unmount,.stat=stat_path,.directory_entry=list_path,.read=read_path};
-static const IfsFsVolumeOpsV2 volume={.header={2,sizeof(volume),IFS_FS_GROUP_VOLUME,0,IFS_FS_VOLUME_QUERY},.query=query};
+static const IfsFsVolumeOpsV2 volume={.header={2,sizeof(volume),IFS_FS_GROUP_VOLUME,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_CHECK},
+ .query=query,.format=format_volume,.check=check_volume};
 static const IfsFsMetadataOpsV2 meta={.header={2,sizeof(meta),IFS_FS_GROUP_METADATA,0,IFS_FS_META_GET_MODE|IFS_FS_META_READLINK},.get=metadata,.readlink=readlink_path};
 static const IfsFsGroupHeaderV2 *group(uint32_t id,uint32_t lo,uint32_t hi)
-{if(lo>2||hi<2)return NULL;if(id==IFS_FS_GROUP_DEFRAG)return &defrag_ops.header;
+{if(lo>2||hi<2)return NULL;if(id==IFS_FS_GROUP_ALLOCATION)return &allocation_ops.header;
+ if(id==IFS_FS_GROUP_FORMAT_PROFILE)return &format_ops.header;
+ if(id==IFS_FS_GROUP_DEFRAG)return &defrag_ops.header;
  if(id==IFS_FS_GROUP_CORE)return &core.header;
  if(id==IFS_FS_GROUP_VOLUME)return &volume.header;
  if(id==IFS_FS_GROUP_METADATA)return &meta.header;
  return NULL;}
 static const IfsFsModuleApiV2 api={.abi_version=2,.structure_bytes=sizeof(api),.format_id="qnx6",
     .runtime_profiles = IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE,
- .group_mask=IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA),.query_group=group};
+ .group_mask=IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA),.query_group=group};
 __attribute__((visibility("default")))const IfsFsModuleApiV2 *infiltrator_filesystem_api_v2(void){return &api;}

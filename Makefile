@@ -12,7 +12,7 @@ BASE = -std=c11 -Wall -Wextra -Werror -I$(COMMON_INCLUDE)
 SRC = native/filesystems/qnx6/qnx6.c
 .PHONY: all check clean
 all: build/QNX6.so
-build/QNX6.so: $(SRC) Makefile $(BYTE_OBJECT)
+build/QNX6.so: $(SRC) $(wildcard native/filesystems/qnx6/*.h) Makefile $(BYTE_OBJECT)
 	mkdir -p build
 	$(CC) $(BASE) $(CFLAGS) -fPIC -fvisibility=hidden -shared $(MODULE_FLAGS) -o $@ $< $(BYTE_OBJECT)
 ifeq ($(findstring -fsanitize=,$(CFLAGS)),)
