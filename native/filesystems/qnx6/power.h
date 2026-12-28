@@ -99,7 +99,7 @@ static int plain_name(const char *s,unsigned n)
 }
 static int find_name(const View *m,const char *s,unsigned n)
 {
-    for(unsigned i=1;i<=m->files;i++){
+    for(unsigned i=1;i<ITEMS;i++){
         const uint8_t *e=m->dir+(i+1)*DIRENT;
         if(n==e[4]&&same(e+5,s,n))return (int)i;
     }
@@ -122,10 +122,13 @@ static int inspect(const Volume *v,View *m,uint8_t *seen)
     for(unsigned b=0;b<used;b++)mark(seen,b,1);
     for(unsigned b=m->blocks;b<m->maps*8*B;b++)mark(seen,b,1);
     uint8_t page[B],blank[B];zero(blank,B);
-    for(unsigned i=0;i<=m->files;i++){
+    unsigned objects=0;
+    for(unsigned i=0;i<ITEMS;i++){
         const uint8_t *p=m->nodes+i*INODE;
+        if(i&&same(p,blank,INODE))continue;
+        ++objects;
         uint64_t size=u64(p,0);
-        if(size>(uint64_t)LIMIT*B||(!i&&size!=(m->files+2)*DIRENT)||
+        if(size>(uint64_t)LIMIT*B||(!i&&(size<2*DIRENT||size>(ITEMS+1)*DIRENT||size%DIRENT))||
            u16(p+32,0)!=(i?0100644u:0040755u)||p[101]!=(i?3:1)||
            u16(p+34,0)||!same(p+102,blank,26))return IFS_FS_CORRUPT;
         unsigned left=pages(size),level=left>PTRS;
@@ -145,18 +148,20 @@ static int inspect(const Volume *v,View *m,uint8_t *seen)
             }
         }
     }
-    unsigned len=(m->files+1)*INODE;
-    if(!same(m->nodes+len,blank,B-len)||m->free!=m->blocks-used||
+    if(objects!=m->files+1||m->free!=m->blocks-used||
        !same(seen,m->bits,m->maps*B))return IFS_FS_CORRUPT;
     rc=rd(v,position(u32(m->nodes+36,0)),m->dir,B);if(rc)return rc;
     name_record(blank,1,".",1);name_record(blank+DIRENT,1,"..",2);
-    for(unsigned i=1;i<=m->files;i++){
+    unsigned used_dir=2*DIRENT;
+    for(unsigned i=1;i<ITEMS;i++){
+        if(!m->nodes[i*INODE+101])continue;
         unsigned offset=(i+1)*DIRENT;
         const uint8_t *e=m->dir+offset;const char *name=(const char *)e+5;
         if(!plain_name(name,e[4])||find_name(m,name,e[4])!=(int)i)return IFS_FS_CORRUPT;
+        used_dir=offset+DIRENT;
         name_record(blank+offset,i+1,name,e[4]);
     }
-    return same(m->dir,blank,B)?IFS_FS_OK:IFS_FS_CORRUPT;
+    return used_dir==u64(m->nodes,0)&&same(m->dir,blank,B)?IFS_FS_OK:IFS_FS_CORRUPT;
 }
 static int read_pair(const Volume *v,Pair *p)
 {

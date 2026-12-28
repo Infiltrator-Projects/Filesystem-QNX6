@@ -380,6 +380,8 @@ static const IfsFsAllocationOpsV2 allocation_ops={
     .header={2,sizeof(allocation_ops),IFS_FS_GROUP_ALLOCATION,0,IFS_FS_ALLOCATION_MAP},.map=space_map};
 WRAP(create_file,(void*p,const char*s,uint32_t t),directory_change(p,NULL,s,t))
 WRAP(rename_file,(void*p,const char*a,const char*b),directory_change(p,a,b,IFS_FS_ENTRY_FILE))
+WRAP(remove_file,(void*h,const char*p),resize_impl(h,p,0,1))
+WRAP(truncate_file,(void*h,const char*p,uint64_t n),resize_impl(h,p,n,0))
 WRAP(write_file,(void*h,const char*p,uint64_t a,const void*s,uint32_t n),write_impl(h,p,a,s,n))
 WRAP(sync_volume,(void*h),sync_impl(h))
 WRAP(recover_volume,(void*h,uint32_t f,uint64_t*n),recover_impl(h,f,n))
@@ -392,7 +394,8 @@ static const IfsFsDefragOpsV2 defrag_ops={
     .plan=file_plan,.execute=file_execute,.verify=file_verify,.release_plan=file_release,
     .map=file_map,.recover=recover_volume};
 static const IfsFsCoreOpsV2 core={
- .header={2,sizeof(core),IFS_FS_GROUP_CORE,0,IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|IFS_FS_CORE_STAT|IFS_FS_CORE_LIST|IFS_FS_CORE_READ|IFS_FS_CORE_CREATE|IFS_FS_CORE_WRITE|IFS_FS_CORE_RENAME},
+ .header={2,sizeof(core),IFS_FS_GROUP_CORE,0,IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|IFS_FS_CORE_STAT|IFS_FS_CORE_LIST|IFS_FS_CORE_READ|IFS_FS_CORE_CREATE|IFS_FS_CORE_WRITE|IFS_FS_CORE_RENAME|IFS_FS_CORE_REMOVE|IFS_FS_CORE_TRUNCATE},
+ .remove=remove_file,.truncate=truncate_file,
  .create=create_file,.write=write_file,.rename=rename_file,
  .probe=probe,.mount=mount,.unmount=unmount,.stat=stat_path,.directory_entry=list_path,.read=read_path};
 static const IfsFsVolumeOpsV2 volume={.header={2,sizeof(volume),IFS_FS_GROUP_VOLUME,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_REPAIR|IFS_FS_VOLUME_SYNC},

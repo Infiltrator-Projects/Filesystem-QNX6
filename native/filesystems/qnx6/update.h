@@ -69,7 +69,9 @@ static int update_dir(Volume *v,Edit *e)
     View *m=&e->next;
     unsigned b;int rc=take(e,1,&b);if(rc)return rc;
     retire(m,u32(m->nodes+36,0));put32(m->nodes+36,b);
-    put64(m->nodes,(m->files+2)*DIRENT);
+    unsigned end=ITEMS+1;
+    while(end>2&&!m->dir[(end-1)*DIRENT+4])--end;
+    put64(m->nodes,end*DIRENT);
     put32(m->nodes+20,time_now(v));put32(m->nodes+28,time_now(v));
     rc=write_page(v,position(b),m->dir,B);
     return rc?rc:commit(v,e);
@@ -88,7 +90,12 @@ static int directory_change(void *p,const char *from,const char *to,uint32_t typ
     else if(find_name(m,to+1,n)>0)rc=IFS_FS_EXISTS;
     else if(!from&&m->files==ITEMS-1)rc=IFS_FS_NO_SPACE;
     else{
-        unsigned i=from?(unsigned)old:++m->files;
+        unsigned i=from?(unsigned)old:1;
+        if(!from){
+            while(i<ITEMS&&m->nodes[i*INODE+101])++i;
+            if(i==ITEMS){drop(v,e);return IFS_FS_NO_SPACE;}
+            ++m->files;
+        }
         uint8_t *inode=m->nodes+i*INODE;
         if(!from)inode_record(inode,0,time_now(v));
         else put32(inode+28,time_now(v));
@@ -183,6 +190,33 @@ static int write_impl(void *p,const char *path,uint64_t at,const void *src,uint3
     int i=find_name(&e->next,path+1,len);
     if(i<0)rc=IFS_FS_NOT_FOUND;
     else if(n)rc=replace_data(v,e,(unsigned)i,at,src,n,0);
+    drop(v,e);return rc;
+}
+static int resize_impl(void *p,const char *path,uint64_t length,int remove)
+{
+    Volume *v=mounted(p);int rc=writable(v);if(rc)return rc;
+    if(length>(uint64_t)LIMIT*B)return IFS_FS_NO_SPACE;
+    unsigned n;rc=path_name(path,&n);if(rc)return rc;
+    Edit *e;rc=load_edit(v,&e);if(rc)return rc;
+    View *m=&e->next;
+    int index=find_name(m,path+1,n);
+    if(index<0){drop(v,e);return IFS_FS_NOT_FOUND;}
+    uint8_t *node=m->nodes+(unsigned)index*INODE;
+    uint64_t size=u64(node,0);
+    if(length>size)rc=replace_data(v,e,(unsigned)index,length,NULL,0,0);
+    else if(remove||length<size){
+        rc=leaves(v,node,e->leaf);
+        if(!rc){
+            for(unsigned j=pages(length);j<pages(size);j++)retire(m,e->leaf[j]);
+            rc=save_tree(v,e,node,length);
+        }
+        if(!rc&&remove){
+            zero(node,INODE);zero(m->dir+(index+1)*DIRENT,DIRENT);--m->files;
+            rc=update_dir(v,e);
+        }else if(!rc){
+            put32(node+20,time_now(v));put32(node+28,time_now(v));rc=commit(v,e);
+        }
+    }
     drop(v,e);return rc;
 }
 static int offline_mount(const IfsFsHostRuntimeV2 *h,void **out,IfsFsVolumeInfoV2 *o)

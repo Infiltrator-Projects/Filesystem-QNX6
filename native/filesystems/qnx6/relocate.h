@@ -58,7 +58,7 @@ static int plan_impl(void *handle,const char *path,uint32_t policy,void **out)
             int i=find_name(&e->next,path+1,n);
             rc=i<0?IFS_FS_NOT_FOUND:plan_one(v,e,p,(unsigned)i,policy);
         }
-    }else for(unsigned i=1;!rc&&i<=e->next.files;i++)rc=plan_one(v,e,p,i,policy);
+    }else for(unsigned i=1;!rc&&i<ITEMS;i++)rc=plan_one(v,e,p,i,policy);
     if(rc)drop(v,p);
     else{p->token=++next_token;*out=(void *)p->token;v->plan=p;}
     drop(v,e);return rc;
@@ -73,7 +73,7 @@ static int run_plan(void *handle,void *token,uint64_t *moved)
         Move x=p->items[j];Edit *e=NULL;
         int rc=load_edit(v,&e);if(rc)return rc;
         uint8_t *node=e->next.nodes+x.file*INODE;
-        if(x.file>e->next.files||u64(node,0)!=x.size)rc=IFS_FS_BUSY;
+        if(x.file>=ITEMS||u64(node,0)!=x.size)rc=IFS_FS_BUSY;
         if(!rc&&moved&&j==p->done&&x.move){
             e->avoid=p->avoid;
             rc=replace_data(v,e,x.file,0,NULL,0,x.start);

@@ -136,6 +136,18 @@ int main(int argc,char **argv)
         CHECK(repairs>0);
         printf("QNX6 policy %u sector %u four interruptions and %u secondary repairs PASS\n",policy,m.sector,repairs);
     }
+    CHECK(!core->mount(&h,&mount,&info));
+    CHECK(!core->truncate(mount,"/PROOF",511));
+    CHECK(!core->truncate(mount,"/PROOF",65537));
+    CHECK(!core->read(mount,"/PROOF",0,got,65537)&&!memcmp(got,expected,511));
+    for(unsigned i=511;i<65537;i++)CHECK(got[i]==0);
+    CHECK(!core->remove(mount,"/PROOF"));
+    CHECK(!core->unmount(mount));
+    CHECK(!core->mount(&h,&mount,&info));
+    CHECK(core->read(mount,"/PROOF",0,got,1)==IFS_FS_NOT_FOUND);
+    CHECK(!core->read(mount,"/BLOCKER",0,got,4)&&!memcmp(got,"KEEP",4));
+    CHECK(!core->create(mount,"/REUSED",IFS_FS_ENTRY_FILE));
+    CHECK(!core->unmount(mount));
     /* Damage only the active allocation bitmap. A lower serial is not
      * a licence to roll back or to silently discard a published root. */
     unsigned char a[512],b[512],byte;
