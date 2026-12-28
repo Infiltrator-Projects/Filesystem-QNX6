@@ -48,6 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           sh scripts/build-release.sh portable dist
+          sha256sum build/QNX6.so
           work=$(mktemp -d)
           trap 'rm -rf "$work"' EXIT
           dpkg-deb -x "dist/infiltrator-filesystem-qnx6_$(cat VERSION)_amd64.deb" "$work"
@@ -122,6 +123,7 @@ jobs:
           work=$(mktemp -d)
           trap 'rm -rf -- "$work"' EXIT
           sh scripts/build-release.sh portable dist
+          sha256sum build/QNX6.so
           common=$(git -C Libraries rev-parse HEAD)
           curl -fsSL --retry 3 "https://codeload.github.com/$GITHUB_REPOSITORY/tar.gz/$GITHUB_SHA" -o "$work/source.tar.gz"
           curl -fsSL --retry 3 "https://codeload.github.com/Infiltrator-Projects/Libraries/tar.gz/$common" -o "$work/common.tar.gz"
