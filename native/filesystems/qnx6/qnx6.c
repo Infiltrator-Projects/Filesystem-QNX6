@@ -335,6 +335,7 @@ static int map_impl(void *handle,const char *path,uint64_t first,IfsFsExtentV2 *
 }
 #include "power.h"
 #include "update.h"
+#include "relocate.h"
 static int check_impl(void *handle,uint32_t flags,uint64_t *errors)
 {
     if(!errors||flags)return IFS_FS_INVALID;
@@ -383,8 +384,12 @@ WRAP(write_file,(void*h,const char*p,uint64_t a,const void*s,uint32_t n),write_i
 WRAP(sync_volume,(void*h),sync_impl(h))
 WRAP(recover_volume,(void*h,uint32_t f,uint64_t*n),recover_impl(h,f,n))
 WRAP(file_map,(void*h,const char*p,uint64_t a,IfsFsExtentV2*out,uint32_t n,uint32_t*w),map_impl(h,p,a,out,n,w))
+WRAP(file_plan,(void*h,const char*p,uint32_t f,void**o),plan_impl(h,p,f,o))
+WRAP(file_execute,(void*h,void*p,uint64_t*n),execute_impl(h,p,n))
+WRAP(file_verify,(void*h,void*p),run_plan(h,p,NULL))
 static const IfsFsDefragOpsV2 defrag_ops={
-    .header={2,sizeof(defrag_ops),IFS_FS_GROUP_DEFRAG,0,IFS_FS_DEFRAG_MAP|IFS_FS_DEFRAG_RECOVER},
+    .header={2,sizeof(defrag_ops),IFS_FS_GROUP_DEFRAG,0,IFS_FS_DEFRAG_ALL},
+    .plan=file_plan,.execute=file_execute,.verify=file_verify,.release_plan=file_release,
     .map=file_map,.recover=recover_volume};
 static const IfsFsCoreOpsV2 core={
  .header={2,sizeof(core),IFS_FS_GROUP_CORE,0,IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|IFS_FS_CORE_STAT|IFS_FS_CORE_LIST|IFS_FS_CORE_READ|IFS_FS_CORE_CREATE|IFS_FS_CORE_WRITE|IFS_FS_CORE_RENAME},

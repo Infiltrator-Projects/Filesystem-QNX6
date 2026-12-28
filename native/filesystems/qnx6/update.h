@@ -8,6 +8,7 @@ typedef struct {
     View next;
     uint32_t leaf[LIMIT];
     unsigned low,high;
+    const uint8_t *avoid;
 } Edit;
 static int load_edit(Volume *v,Edit **out)
 {
@@ -20,7 +21,7 @@ static int load_edit(Volume *v,Edit **out)
     View *m=&e->next;
     copy(m,&e->disks.live,sizeof(*m));
     m->bank^=1;
-    e->low=reserved(m);e->high=m->blocks;
+    e->avoid=NULL;e->low=reserved(m);e->high=m->blocks;
     *out=e;return IFS_FS_OK;
 }
 static int writable(Volume *v)
@@ -46,7 +47,7 @@ static int take(Edit *e,int high,unsigned *result)
 {
     while(e->low<e->high){
         unsigned b=high?--e->high:e->low++;
-        if(free_to_use(e,b)){
+        if(free_to_use(e,b)&&(!e->avoid||!bit(e->avoid,b))){
             mark(e->next.bits,b,1);--e->next.free;*result=b;return IFS_FS_OK;
         }
     }

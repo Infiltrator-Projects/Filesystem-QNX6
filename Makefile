@@ -21,8 +21,13 @@ endif
 build/test_qnx6: tests/test_qnx6.c Makefile
 	mkdir -p build
 	$(CC) $(BASE) $(CFLAGS) -o $@ $< -ldl
-check: all build/test_qnx6
+build/test_offline: tests/test_offline.c Makefile
+	mkdir -p build
+	$(CC) $(BASE) $(CFLAGS) -o $@ $< -ldl
+check: all build/test_qnx6 build/test_offline
 	build/test_qnx6 ./build/QNX6.so
+	@set -e; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; \
+	for s in 512 4096; do build/test_offline ./build/QNX6.so "$d/test-$s.img" $s; done
 clean:
 	rm -rf build
 
