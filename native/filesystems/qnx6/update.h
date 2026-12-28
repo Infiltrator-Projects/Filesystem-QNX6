@@ -4,23 +4,26 @@
  * after the serial and both tree roots have crossed a durable boundary.
  */
 typedef struct {
-    Pair disks;
     View next;
     unsigned low,high;
     const uint8_t *avoid;
-    uint32_t leaf[];
+    uint32_t *leaf;
+    Pair disks;
 } Edit;
 static int load_edit(Volume *v,Edit **out)
 {
     *out=NULL;
-    if(!v->blocks||v->blocks>MAP_BYTES*8)return IFS_FS_UNSUPPORTED;
-    Edit *e=alloc(v,sizeof(*e)+(size_t)v->blocks*sizeof(uint32_t));if(!e)return IFS_FS_NO_MEMORY;
+    size_t bytes=offsetof(Edit,disks)+pair_bytes(v)+buffers(v);
+    Edit *e=alloc(v,bytes+(size_t)v->blocks*sizeof(uint32_t));if(!e)return IFS_FS_NO_MEMORY;
+    e->leaf=(uint32_t *)((uint8_t *)e+bytes);
     int rc=read_pair(v,&e->disks);
     if(!rc&&e->disks.repair)rc=IFS_FS_BUSY;
     if(!rc&&v->serial==UINT64_MAX)rc=IFS_FS_NO_SPACE;
     if(rc){drop(v,e);return rc;}
     View *m=&e->next;
-    copy(m,&e->disks.live,sizeof(*m));
+    *m=e->disks.live;
+    bind_view(v,m,e->disks.prior+map_bytes(v));
+    copy(m->bits,e->disks.live.bits,buffers(v));
     m->bank^=1;
     e->avoid=NULL;e->low=reserved(m);e->high=m->blocks;
     *out=e;return IFS_FS_OK;
@@ -65,16 +68,27 @@ static int commit(Volume *v,Edit *e)
     root_tree(v,m->sb+72,&v->inode_table);
     return IFS_FS_OK;
 }
+static int leaves(const Volume *,const uint8_t *,uint32_t *);
+static int save_tree(Volume *,Edit *,uint8_t *,uint64_t);
 static int update_dir(Volume *v,Edit *e)
 {
     View *m=&e->next;
-    unsigned b;int rc=take(e,1,&b);if(rc)return rc;
-    retire(m,u32(m->nodes+36,0));put32(m->nodes+36,b);
-    unsigned end=ITEMS+1;
+    size_t end=(size_t)m->items+1;
     while(end>2&&!m->dir[(end-1)*DIRENT+4])--end;
-    put64(m->nodes,end*DIRENT);
+    unsigned old=pages(u64(m->nodes,0)),count=pages(end*DIRENT);
+    if(count>v->blocks)return IFS_FS_NO_SPACE;
+    int rc=leaves(v,m->nodes,e->leaf);if(rc)return rc;
+    for(unsigned i=count;i<old;i++)retire(m,e->leaf[i]);
+    for(unsigned i=0;i<count;i++){
+        size_t at=(size_t)i*B;
+        if(i<old&&same(m->dir+at,e->disks.live.dir+at,B))continue;
+        unsigned b;rc=take(e,1,&b);if(rc)return rc;
+        if(i<old)retire(m,e->leaf[i]);
+        e->leaf[i]=b;
+        rc=write_page(v,position(b),m->dir+at,B);if(rc)return rc;
+    }
     put32(m->nodes+20,time_now(v));put32(m->nodes+28,time_now(v));
-    rc=write_page(v,position(b),m->dir,B);
+    rc=save_tree(v,e,m->nodes,end*DIRENT);
     return rc?rc:commit(v,e);
 }
 static int directory_change(void *p,const char *from,const char *to,uint32_t type)
@@ -86,21 +100,21 @@ static int directory_change(void *p,const char *from,const char *to,uint32_t typ
     if(rc)return rc;
     Edit *e;rc=load_edit(v,&e);if(rc)return rc;
     View *m=&e->next;
-    int old=from?find_name(m,from+1,a):0;
+    int64_t old=from?find_name(m,from+1,a):0;
     if(old<0)rc=IFS_FS_NOT_FOUND;
     else if(find_name(m,to+1,n)>0)rc=IFS_FS_EXISTS;
-    else if(!from&&m->files==ITEMS-1)rc=IFS_FS_NO_SPACE;
+    else if(!from&&m->files==m->items-1)rc=IFS_FS_NO_SPACE;
     else{
         unsigned i=from?(unsigned)old:1;
         if(!from){
-            while(i<ITEMS&&m->nodes[i*INODE+101])++i;
-            if(i==ITEMS){drop(v,e);return IFS_FS_NO_SPACE;}
+            while(i<m->items&&m->nodes[((size_t)i)*INODE+101])++i;
+            if(i==m->items){drop(v,e);return IFS_FS_NO_SPACE;}
             ++m->files;
         }
-        uint8_t *inode=m->nodes+i*INODE;
+        uint8_t *inode=m->nodes+((size_t)i)*INODE;
         if(!from)inode_record(inode,0,time_now(v));
         else put32(inode+28,time_now(v));
-        name_record(m->dir+(i+1)*DIRENT,i+1,to+1,n);
+        name_record(m->dir+((size_t)i+1)*DIRENT,i+1,to+1,n);
         rc=update_dir(v,e);
     }
     drop(v,e);return rc;
@@ -169,7 +183,7 @@ static int replace_data(Volume *v,Edit *e,unsigned index,uint64_t at,
                         const uint8_t *src,unsigned bytes,unsigned dest)
 {
     View *m=&e->next;
-    uint8_t *node=m->nodes+index*INODE;
+    uint8_t *node=m->nodes+((size_t)index)*INODE;
     uint64_t old=u64(node,0),end=at+bytes,size=old>end?old:end;
     if(size>(uint64_t)v->blocks*B)return IFS_FS_NO_SPACE;
     int rc=leaves(v,node,e->leaf);if(rc)return rc;
@@ -207,7 +221,7 @@ static int write_impl(void *p,const char *path,uint64_t at,const void *src,uint3
     if((n&&!src)||at>v->host.volume_bytes||n>v->host.volume_bytes-at)return IFS_FS_INVALID;
     unsigned len;rc=path_name(path,&len);if(rc)return rc;
     Edit *e;rc=load_edit(v,&e);if(rc)return rc;
-    int i=find_name(&e->next,path+1,len);
+    int64_t i=find_name(&e->next,path+1,len);
     if(i<0)rc=IFS_FS_NOT_FOUND;
     else if(n)rc=replace_data(v,e,(unsigned)i,at,src,n,0);
     drop(v,e);return rc;
@@ -219,9 +233,9 @@ static int resize_impl(void *p,const char *path,uint64_t length,int remove)
     unsigned n;rc=path_name(path,&n);if(rc)return rc;
     Edit *e;rc=load_edit(v,&e);if(rc)return rc;
     View *m=&e->next;
-    int index=find_name(m,path+1,n);
+    int64_t index=find_name(m,path+1,n);
     if(index<0){drop(v,e);return IFS_FS_NOT_FOUND;}
-    uint8_t *node=m->nodes+(unsigned)index*INODE;
+    uint8_t *node=m->nodes+(size_t)index*INODE;
     uint64_t size=u64(node,0);
     if(length>size)rc=replace_data(v,e,(unsigned)index,length,NULL,0,0);
     else if(remove||length<size){
@@ -252,7 +266,7 @@ static int offline_mount(const IfsFsHostRuntimeV2 *h,void **out,IfsFsVolumeInfoV
     if(generation==UINTPTR_MAX)return IFS_FS_BUSY;
     Volume *v=slots;
     int rc=discover(h,v);if(rc)return rc;
-    Pair *pair=alloc(v,sizeof(*pair));if(!pair)return IFS_FS_NO_MEMORY;
+    Pair *pair=alloc(v,pair_bytes(v));if(!pair)return IFS_FS_NO_MEMORY;
     rc=read_pair(v,pair);
     if(!rc)v->dirty=pair->repair;
     drop(v,pair);
@@ -273,7 +287,7 @@ static int recover_impl(void *p,uint32_t flags,uint64_t *count)
     if(v->plan)return IFS_FS_BUSY;
     Volume current;
     int rc=discover(&v->host,&current);if(rc)return rc;
-    Pair *pair=alloc(v,sizeof(*pair));if(!pair)return IFS_FS_NO_MEMORY;
+    Pair *pair=alloc(v,pair_bytes(&current));if(!pair)return IFS_FS_NO_MEMORY;
     rc=read_pair(&current,pair);
     if(!rc&&pair->repair){
         pair->live.bank^=1;

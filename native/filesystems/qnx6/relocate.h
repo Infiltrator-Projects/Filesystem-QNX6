@@ -9,18 +9,19 @@ typedef struct {
 typedef struct {
     uintptr_t token;
     unsigned count,done;
-    Move items[ITEMS];
-    uint8_t avoid[MAP_BYTES];
+    uint8_t *avoid;
+    Move items[];
 } Plan;
 static uintptr_t next_token;
 static int plan_one(Volume *v,Edit *e,Plan *p,unsigned i,unsigned policy)
 {
     View *m=&e->next;
-    const uint8_t *node=m->nodes+i*INODE;
+    const uint8_t *node=m->nodes+(size_t)i*INODE;
     uint64_t size=u64(node,0);
     if(!size)return IFS_FS_OK;
     int rc=leaves(v,node,e->leaf);if(rc)return rc;
-    unsigned n=pages(size),gap=policy?(n+9)/10:0;
+    unsigned n=pages(size),gap=policy?n/10+(n%10!=0):0;
+    if(gap>m->blocks-n)return IFS_FS_NO_SPACE;
     unsigned start=e->leaf[0];
     int move=n+gap>m->blocks-start;
     for(unsigned j=0;!move&&j<n;j++)if(e->leaf[j]!=start+j)move=1;
@@ -49,16 +50,18 @@ static int plan_impl(void *handle,const char *path,uint32_t policy,void **out)
     Volume *v=mounted(handle);int rc=writable(v);if(rc)return rc;
     if(next_token==UINTPTR_MAX)return IFS_FS_BUSY;
     Edit *e;rc=load_edit(v,&e);if(rc)return rc;
-    Plan *p=alloc(v,sizeof(*p));
+    size_t bytes=sizeof(Plan)+(size_t)e->next.files*sizeof(Move)+map_bytes(v);
+    Plan *p=alloc(v,bytes);
     if(!p){drop(v,e);return IFS_FS_NO_MEMORY;}
-    zero(p,sizeof(*p));
+    zero(p,bytes);
+    p->avoid=(uint8_t *)(p->items+e->next.files);
     if(path[1]){
         unsigned n;rc=path_name(path,&n);
         if(!rc){
-            int i=find_name(&e->next,path+1,n);
+            int64_t i=find_name(&e->next,path+1,n);
             rc=i<0?IFS_FS_NOT_FOUND:plan_one(v,e,p,(unsigned)i,policy);
         }
-    }else for(unsigned i=1;!rc&&i<ITEMS;i++)rc=plan_one(v,e,p,i,policy);
+    }else for(unsigned i=1;!rc&&i<v->inodes;i++)rc=plan_one(v,e,p,i,policy);
     if(rc)drop(v,p);
     else{p->token=++next_token;*out=(void *)p->token;v->plan=p;}
     drop(v,e);return rc;
@@ -72,8 +75,8 @@ static int run_plan(void *handle,void *token,uint64_t *moved)
     for(unsigned j=0;j<p->count;j++){
         Move x=p->items[j];Edit *e=NULL;
         int rc=load_edit(v,&e);if(rc)return rc;
-        uint8_t *node=e->next.nodes+x.file*INODE;
-        if(x.file>=ITEMS||u64(node,0)!=x.size)rc=IFS_FS_BUSY;
+        uint8_t *node=e->next.nodes+(size_t)x.file*INODE;
+        if(x.file>=v->inodes||u64(node,0)!=x.size)rc=IFS_FS_BUSY;
         if(!rc&&moved&&j==p->done&&x.move){
             e->avoid=p->avoid;
             rc=replace_data(v,e,x.file,0,NULL,0,x.start);

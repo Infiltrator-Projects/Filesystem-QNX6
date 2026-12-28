@@ -174,6 +174,36 @@ int main(int argc,char **argv)
     CHECK(!vol->check(mount,0,&errors_wide)&&!errors_wide);
     CHECK(!core->unmount(mount));
     printf("QNX6 sector %u direct, single and double indirect resize, relocation and remount PASS\n",m.sector);
+    /* Cross inode pages, an indirect inode-table root, and directory pages.
+     * Check old data, a hole in the middle, and shrinkage of the last page. */
+    CHECK(!core->mount(&h,&mount,&info));
+    for(unsigned j=0;j<270;j++){
+        char path[20];snprintf(path,sizeof(path),"/FILE%04u",j);
+        CHECK(!core->create(mount,path,IFS_FS_ENTRY_FILE));
+    }
+    CHECK(!core->write(mount,"/FILE0269",0,"late",4));
+    CHECK(!core->remove(mount,"/FILE0126"));
+    CHECK(!core->rename(mount,"/FILE0127","/MIDDLE"));
+    CHECK(!core->unmount(mount));
+    CHECK(!core->mount(&h,&mount,&info));
+    CHECK(!core->read(mount,"/FILE0269",0,got,4)&&!memcmp(got,"late",4));
+    CHECK(!d->plan(mount,"/",10,&wide)&&wide);
+    CHECK(!d->execute(mount,wide,&moved_wide));
+    CHECK(!d->verify(mount,wide));
+    d->release_plan(mount,wide);
+    CHECK(!core->write(mount,"/MIDDLE",0,"page",4));
+    for(int j=269;j>=250;j--){
+        char path[20];snprintf(path,sizeof(path),"/FILE%04d",j);
+        CHECK(!core->remove(mount,path));
+    }
+    CHECK(!vol->check(mount,0,&errors_wide)&&!errors_wide);
+    CHECK(!core->unmount(mount));
+    CHECK(!core->mount(&ro,&mount,&info));
+    CHECK(!core->read(mount,"/MIDDLE",0,got,4)&&!memcmp(got,"page",4));
+    CHECK(core->read(mount,"/FILE0269",0,got,1)==IFS_FS_NOT_FOUND);
+    CHECK(!core->read(mount,"/BLOCKER",0,got,4)&&!memcmp(got,"KEEP",4));
+    CHECK(!core->unmount(mount));
+    printf("QNX6 sector %u multi-page inode table and directory PASS\n",m.sector);
     /* Damage only the active allocation bitmap. A lower serial is not
      * a licence to roll back or to silently discard a published root. */
     unsigned char a[512],b[512],byte;
@@ -186,6 +216,18 @@ int main(int argc,char **argv)
     byte^=1;CHECK(pwrite(m.fd,&byte,1,map)==1);
     CHECK(core->mount(&h,&mount,&info)==IFS_FS_CORRUPT&&!mount&&m.writes==before);
     byte^=1;CHECK(pwrite(m.fd,&byte,1,map)==1&&!fsync(m.fd));
+    /* A sparse image beyond the former bitmap ceiling. */
+    m.bytes=h.volume_bytes=ro.volume_bytes=UINT64_C(3)<<30;
+    CHECK(!ftruncate(m.fd,(off_t)m.bytes));
+    CHECK(!vol->format(&h,1,NULL,0));
+    CHECK(!core->mount(&h,&mount,&info));
+    CHECK(!core->create(mount,"/LARGE",IFS_FS_ENTRY_FILE));
+    CHECK(!core->write(mount,"/LARGE",0,"bitmap",6));
+    CHECK(!core->unmount(mount));
+    CHECK(!core->mount(&ro,&mount,&info));
+    CHECK(!core->read(mount,"/LARGE",0,got,6)&&!memcmp(got,"bitmap",6));
+    CHECK(!core->unmount(mount));
+    printf("QNX6 sector %u indirect bitmap PASS\n",m.sector);
     result=0;
 done:
     close(m.fd);

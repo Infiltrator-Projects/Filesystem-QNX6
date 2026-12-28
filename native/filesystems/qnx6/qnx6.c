@@ -10,7 +10,7 @@
 #include <stdatomic.h>
 enum { SUPER=512,AREA=4096,BOOT=8192,MAX_BLOCK=4096,MAX_LEVEL=5,
        PTRS=16,INODE=128,DIRENT=32,MAX_NAME=510,SHORT_NAME=27,
-       SLOTS=8,MAX_DIR_ENTRIES=262144 };
+       SLOTS=8 };
 #define MAGIC UINT32_C(0x68191122)
 #define NONE UINT32_MAX
 typedef struct {uint64_t bytes;uint32_t ptr[PTRS];uint8_t levels;} Tree;
@@ -230,7 +230,6 @@ static int name_decode(const Volume *v,const uint8_t raw[DIRENT],Entry *e)
 static int child(const Volume *v,const Node *dir,const char *name,uint32_t length,uint32_t index,Entry *out)
 {
     if(dir->type!=IFS_FS_ENTRY_DIRECTORY)return IFS_FS_NOT_FOUND;
-    if(dir->tree.bytes/DIRENT>MAX_DIR_ENTRIES)return IFS_FS_UNSUPPORTED;
     int found=0;Entry result;
     for(uint64_t at=0;at<dir->tree.bytes;at+=DIRENT){
         uint8_t raw[DIRENT];int rc=tree_read(v,&dir->tree,at,raw,DIRENT);if(rc)return rc;
@@ -256,8 +255,7 @@ static int resolve(const Volume *v,const char *path,Entry *out)
     if(!path||*path!='/')return IFS_FS_INVALID;
     Entry e={.length=1,.name="/"};int rc=inode(v,1,&e.node);if(rc)return rc;
     ++path;
-    for(unsigned depth=0;*path;++depth){
-        if(depth>=256)return IFS_FS_INVALID;
+    while(*path){
         uint32_t n=0;while(n<=MAX_NAME&&path[n]&&path[n]!='/')++n;
         if(!n||n>MAX_NAME||(n==1&&path[0]=='.')||(n==2&&same(path,"..",2)))return IFS_FS_INVALID;
         Node dir=e.node;rc=child(v,&dir,path,n,0,&e);if(rc)return rc;
@@ -340,7 +338,7 @@ static int check_impl(void *handle,uint32_t flags,uint64_t *errors)
 {
     if(!errors||flags)return IFS_FS_INVALID;
     *errors=0;Volume *v=mounted(handle);if(!v)return IFS_FS_INVALID;
-    Pair *p=alloc(v,sizeof(*p));if(!p)return IFS_FS_NO_MEMORY;
+    Pair *p=alloc(v,pair_bytes(v));if(!p)return IFS_FS_NO_MEMORY;
     int rc=read_pair(v,p);
     if(!rc&&p->repair)rc=IFS_FS_CORRUPT;
     if(rc==IFS_FS_CORRUPT)*errors=1;
@@ -357,7 +355,7 @@ static int space_impl(void *handle,uint64_t cursor,IfsFsAllocationRangeV2 *out,
     if(!written)return IFS_FS_INVALID;
     *written=0;
     Volume *v=mounted(handle);if(!v)return IFS_FS_INVALID;
-    Pair *p=alloc(v,sizeof(*p));if(!p)return IFS_FS_NO_MEMORY;
+    Pair *p=alloc(v,pair_bytes(v));if(!p)return IFS_FS_NO_MEMORY;
     int rc=read_pair(v,p);
     if(!rc)rc=ifs_fs_block_map_page_v2(&v->host,FIRST,p->live.blocks,B,&p->live,
                                         state_of,cursor,out,capacity,written);
