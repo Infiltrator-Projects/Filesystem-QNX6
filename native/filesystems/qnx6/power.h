@@ -8,7 +8,9 @@
 enum { B=4096, FIRST=BOOT+AREA, IPB=B/INODE, FAN=B/4 };
 #define MAX_BYTES (((uint64_t)UINT32_MAX+4)*B)
 #define MIN_BYTES (UINT64_C(10)*B)
+typedef struct {uint32_t page;uint8_t text[MAX_NAME+2];} LongName;
 typedef struct {
+    LongName *names;
     uint32_t blocks,maps,bank,free,files,items,tables;
     uint8_t sb[SUPER],*bits,*nodes,*dir;
 } View;
@@ -43,12 +45,13 @@ static unsigned bitmap(const View *m){return table(m)+tier_size(m->tables);}
 static size_t map_bytes(const Volume *v){return (size_t)pages(((uint64_t)v->blocks+7)/8)*B;}
 static size_t dir_bytes(uint32_t items){return (size_t)pages(((uint64_t)items+1)*DIRENT)*B;}
 static size_t buffers(const Volume *v)
-{return map_bytes(v)+(size_t)v->inodes*INODE+dir_bytes(v->inodes);}
+{return map_bytes(v)+(size_t)v->inodes*INODE+dir_bytes(v->inodes)+(size_t)v->inodes*sizeof(LongName);}
 static void bind_view(const Volume *v,View *m,uint8_t *region)
 {
     m->bits=region;
     m->nodes=region+map_bytes(v);
     m->dir=m->nodes+(size_t)v->inodes*INODE;
+    m->names=(LongName *)(m->dir+dir_bytes(v->inodes));
 }
 static int bit(const uint8_t *map,unsigned b){return (map[b/8]>>(b%8))&1;}
 static void mark(uint8_t *map,unsigned b,int used)
@@ -116,7 +119,8 @@ static void header(View *m,uint64_t serial)
     put32(p+60,m->blocks);put32(p+64,m->free);
     root_record(p+72,table(m),m->tables,(uint64_t)m->items*INODE);
     root_record(p+152,bitmap(m),m->maps,((uint64_t)m->blocks+7)/8);
-    root_record(p+232,0,0,0);root_record(p+312,0,0,0);
+    if(!u64(p+232,0))root_record(p+232,0,0,0);
+    root_record(p+312,0,0,0);
     put32(p+4,crc32(p+8,SUPER-8));
 }
 static int header_valid(const Volume *v,View *m,unsigned bank)
@@ -127,6 +131,7 @@ static int header_valid(const Volume *v,View *m,unsigned bank)
     if(u32(raw+56,0)>=m->items||u32(raw+64,0)>m->blocks)return IFS_FS_UNSUPPORTED;
     m->free=u32(raw+64,0);m->files=m->items-u32(raw+56,0)-1;m->bank=bank;
     zero(m->sb,SUPER);copy(m->sb+16,raw+16,8);copy(m->sb+32,raw+32,16);
+    if(u64(raw+232,0))copy(m->sb+232,raw+232,73);
     put16(m->sb+28,1);
     header(m,u64(raw+8,0));
     return same(m->sb,raw,SUPER)?IFS_FS_OK:IFS_FS_UNSUPPORTED;
@@ -142,15 +147,18 @@ static void name_record(uint8_t *p,unsigned id,const char *name,unsigned n)
 {zero(p,DIRENT);put32(p,id);p[4]=(uint8_t)n;copy(p+5,name,n);}
 static int plain_name(const char *s,unsigned n)
 {
-    if(!n||n>SHORT_NAME||(n==1&&s[0]=='.')||(n==2&&same(s,"..",2)))return 0;
-    for(unsigned i=0;i<n;i++)if((uint8_t)s[i]<32||s[i]=='/'||s[i]=='\\')return 0;
+    if(!n||n>MAX_NAME||(n==1&&s[0]=='.')||(n==2&&same(s,"..",2)))return 0;
+    for(unsigned i=0;i<n;i++)if(!s[i]||s[i]=='/')return 0;
     return 1;
 }
 static int64_t find_name(const View *m,const char *s,unsigned n)
 {
     for(unsigned i=1;i<m->items;i++){
         const uint8_t *e=m->dir+((size_t)i+1)*DIRENT;
-        if(n==e[4]&&same(e+5,s,n))return i;
+        if(e[4]==255){
+            const uint8_t *txt=m->names[i].text;
+            if(u16(txt,0)==n&&same(txt+2,s,n))return i;
+        }else if(n==e[4]&&same(e+5,s,n))return i;
     }
     return -1;
 }
@@ -213,6 +221,13 @@ static int inspect(const Volume *v,View *m,uint8_t *seen)
         rc=inspect_tree(v,m,seen,&used,p+36,PTRS,level,&left);
         if(rc||left)return rc?rc:IFS_FS_CORRUPT;
     }
+    Tree names;
+    root_tree(v,m->sb+232,&names);
+    if(names.bytes%B||names.bytes/B>m->files||names.levels!=depth_for(pages(names.bytes)))
+        return IFS_FS_CORRUPT;
+    unsigned remaining=pages(names.bytes);
+    rc=inspect_tree(v,m,seen,&used,m->sb+240,PTRS,names.levels,&remaining);
+    if(rc||remaining)return rc?rc:IFS_FS_CORRUPT;
     if(objects!=m->files+1||m->free!=m->blocks-used||
        !same(seen,m->bits,m->maps*B))return IFS_FS_CORRUPT;
     Tree t={.bytes=u64(m->nodes,0),.levels=m->nodes[100]};
@@ -227,21 +242,36 @@ static int inspect(const Volume *v,View *m,uint8_t *seen)
     name_record(blank,1,".",1);name_record(blank+DIRENT,1,"..",2);
     if(!same(m->dir,blank,2*DIRENT))return IFS_FS_CORRUPT;
     uint64_t used_dir=2*DIRENT;
+    unsigned nlong=0;
+    zero(m->names,(size_t)m->items*sizeof(LongName));
     for(unsigned i=1;i<m->items;i++){
         size_t offset=((size_t)i+1)*DIRENT;
         const uint8_t *e=m->dir+offset;
         zero(blank,DIRENT);
         if(m->nodes[(size_t)i*INODE+101]){
             const char *name=(const char *)e+5;
-            if(!plain_name(name,e[4])||find_name(m,name,e[4])!=(int64_t)i)return IFS_FS_CORRUPT;
+            unsigned n=e[4];
+            if(n==255){
+                LongName *ln=m->names+i;
+                if(u32(e+8,0)!=nlong)return IFS_FS_CORRUPT;
+                rc=physical(v,&names,nlong,&ln->page);if(rc)return rc;
+                rc=rd(v,position(ln->page),ln->text,sizeof(ln->text));if(rc)return rc;
+                n=u16(ln->text,0);name=(const char *)ln->text+2;
+                if(n<=SHORT_NAME||n>MAX_NAME)return IFS_FS_CORRUPT;
+                put32(blank,i+1);blank[4]=255;
+                put32(blank+8,nlong++);put32(blank+12,long_checksum(name,n));
+            }else{
+                if(n>SHORT_NAME)return IFS_FS_CORRUPT;
+                name_record(blank,i+1,name,n);
+            }
+            if(!plain_name(name,n)||find_name(m,name,n)!=(int64_t)i)return IFS_FS_CORRUPT;
             used_dir=offset+DIRENT;
-            name_record(blank,i+1,name,e[4]);
         }
         if(!same(e,blank,DIRENT))return IFS_FS_CORRUPT;
     }
     zero(blank,B);
     size_t end=((size_t)m->items+1)*DIRENT;
-    return used_dir==t.bytes&&same(m->dir+end,blank,bytes-end)?IFS_FS_OK:IFS_FS_CORRUPT;
+    return nlong==names.bytes/B&&used_dir==t.bytes&&same(m->dir+end,blank,bytes-end)?IFS_FS_OK:IFS_FS_CORRUPT;
 }
 static size_t pair_bytes(const Volume *v){return sizeof(Pair)+buffers(v)+map_bytes(v);}
 static int read_pair(const Volume *v,Pair *p)

@@ -4,7 +4,7 @@ The [earlier reader](https://github.com/Infiltrator-Projects/Filesystem-QNX6/rel
 
 ## Offline update profile
 
-The writer accepts the standard little-endian 8 KiB boot area and 4 KiB block layout it formats. Each superblock points to a separate system half. The geometry uses the 32-bit block count. The two system halves contain independent inode and allocation trees. Directory and file pages use native direct or indirect pointers. The writer currently accepts short root names. Nested directory changes, writing long names, big-endian and MMI changes and arbitrary QNX-created layouts remain unsupported.
+The writer accepts the standard little-endian 8 KiB boot area and 4 KiB block layout it formats. Each superblock points to a separate system half. The geometry uses the 32-bit block count. The two system halves contain independent inode and allocation trees. Directory and file pages use native direct or indirect pointers. Long filenames use native length blocks and checksums. Nested directory changes, big-endian and MMI changes and arbitrary QNX-created layouts remain unsupported.
 
 Before modification the driver checks both superblock identities, serials and geometry, independently walks the active inode table, and compares ownership with the bitmap and free count. New data and indirect blocks avoid both generations. It flushes data, the new bitmap, the new inode table and finally the higher-serial superblock. Recovery rebuilds an inconsistent inactive system half from a verified active snapshot. It refuses to promote stale data over corrupt active ownership.
 

@@ -204,6 +204,45 @@ int main(int argc,char **argv)
     CHECK(!core->read(mount,"/BLOCKER",0,got,4)&&!memcmp(got,"KEEP",4));
     CHECK(!core->unmount(mount));
     printf("QNX6 sector %u multi-page inode table and directory PASS\n",m.sector);
+    /* Cross the direct/indirect long-name boundary, including a hole
+     * in the directory and conversion back to an inline name. */
+    CHECK(!core->mount(&h,&mount,&info));
+    CHECK(info.max_name_bytes==510);
+    char longpath[513];longpath[0]='/';
+    memset(longpath+1,'t',511);longpath[512]=0;
+    CHECK(core->create(mount,longpath,IFS_FS_ENTRY_FILE)==IFS_FS_INVALID);
+    longpath[511]=0;
+    for(int j=0;j<19;j++){
+        longpath[1]=(char)('A'+j);
+        CHECK(!core->create(mount,longpath,IFS_FS_ENTRY_FILE));
+        CHECK(!core->write(mount,longpath,0,&j,sizeof(j)));
+    }
+    CHECK(!core->unmount(mount));
+    CHECK(!core->mount(&ro,&mount,&info));
+    for(int j=0;j<19;j++){
+        longpath[1]=(char)('A'+j);
+        int value=-1;
+        CHECK(!core->read(mount,longpath,0,&value,sizeof(value))&&value==j);
+    }
+    CHECK(!core->unmount(mount));
+    CHECK(!core->mount(&h,&mount,&info));
+    longpath[1]='D';CHECK(!core->rename(mount,longpath,"/SHORT"));
+    longpath[1]='Z';CHECK(!core->rename(mount,"/SHORT",longpath));
+    CHECK(core->create(mount,longpath,IFS_FS_ENTRY_FILE)==IFS_FS_EXISTS);
+    for(int j=0;j<3;j++){
+        longpath[1]=(char)('A'+j);
+        CHECK(!core->remove(mount,longpath));
+    }
+    longpath[1]='Z';CHECK(!d->plan(mount,longpath,10,&wide));
+    CHECK(!d->execute(mount,wide,&moved_wide)&&!d->verify(mount,wide));
+    d->release_plan(mount,wide);
+    CHECK(!vol->check(mount,0,&errors_wide)&&!errors_wide);
+    CHECK(!core->unmount(mount));
+    CHECK(!core->mount(&ro,&mount,&info));
+    int value=-1;
+    CHECK(!core->read(mount,longpath,0,&value,sizeof(value))&&value==3);
+    CHECK(!core->unmount(mount));
+    printf("QNX6 sector %u 510-byte long names and indirect longfile migration PASS\n",m.sector);
     /* Damage only the active allocation bitmap. A lower serial is not
      * a licence to roll back or to silently discard a published root. */
     unsigned char a[512],b[512],byte;

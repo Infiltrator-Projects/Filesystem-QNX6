@@ -29,7 +29,7 @@ The [native engine](native/filesystems/qnx6/qnx6.c) verifies the CRC of each sup
 
 ## 4. Integrity, mutation, allocation and recovery
 
-The offline writer needs exclusive, durable access. It formats 4 KiB blocks with an inode table sized from the volume, one inode per 32 blocks rounded to a whole table page. Allocation accounts for both system halves, indirect pages and the previous snapshot. Existing single-page tables keep their original inode count. The writer handles short root filenames and rejects layouts whose ownership it cannot reconstruct. See [the migration record](MIGRATION_STATUS.md) for recovery behaviour and limitations.
+The offline writer needs exclusive, durable access. It formats 4 KiB blocks with an inode table sized from the volume, one inode per 32 blocks rounded to a whole table page. Allocation accounts for both system halves, indirect pages and the previous snapshot. Existing single-page tables keep their original inode count. The writer handles root filenames up to 510 bytes, including indirect long-name trees, and rejects layouts whose ownership it cannot reconstruct. See [the migration record](MIGRATION_STATUS.md) for recovery behaviour and limitations.
 
 ## 5. Build, installation and release
 

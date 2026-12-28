@@ -224,7 +224,7 @@ static int name_decode(const Volume *v,const uint8_t raw[DIRENT],Entry *e)
         if(!n||n>SHORT_NAME)return IFS_FS_CORRUPT;
         copy(e->name,raw+5,n);
     }
-    for(uint32_t i=0;i<n;++i)if(!e->name[i]||e->name[i]=='/'||e->name[i]=='\\')return IFS_FS_CORRUPT;
+    for(uint32_t i=0;i<n;++i)if(!e->name[i]||e->name[i]=='/')return IFS_FS_CORRUPT;
     e->name[n]=0;e->length=n;return IFS_FS_OK;
 }
 static int child(const Volume *v,const Node *dir,const char *name,uint32_t length,uint32_t index,Entry *out)

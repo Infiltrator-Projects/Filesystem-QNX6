@@ -38,7 +38,7 @@ static int writable(Volume *v)
 static int path_name(const char *path,unsigned *n)
 {
     if(!path||path[0]!='/')return IFS_FS_INVALID;
-    unsigned len=0;while(len<=SHORT_NAME&&path[1+len])++len;
+    unsigned len=0;while(len<=MAX_NAME&&path[1+len])++len;
     if(!plain_name(path+1,len))return IFS_FS_INVALID;
     *n=len;return IFS_FS_OK;
 }
@@ -66,13 +66,51 @@ static int commit(Volume *v,Edit *e)
     if(rc){v->dirty=1;return rc;}
     ++v->serial;v->free_blocks=m->free;
     root_tree(v,m->sb+72,&v->inode_table);
+    root_tree(v,m->sb+232,&v->longfile);
     return IFS_FS_OK;
 }
 static int leaves(const Volume *,const uint8_t *,uint32_t *);
 static int save_tree(Volume *,Edit *,uint8_t *,uint64_t);
+/* Long names have one data block each in a distinct, zero-indexed
+ * superblock tree. Reuse unchanged blocks and retire the old path only
+ * in the next generation. The directory stores the index and checksum. */
+static int save_names(Volume *v,Edit *e)
+{
+    View *m=&e->next;
+    const View *old=&e->disks.live;
+    unsigned count=0;
+    int changed=0;
+    for(unsigned i=1;i<m->items;i++){
+        size_t off=((size_t)i+1)*DIRENT;
+        uint8_t *d=m->dir+off;
+        LongName *name=m->names+i;
+        if(old->dir[off+4]==255&&(d[4]!=255||!name->page)){
+            retire(m,old->names[i].page);changed=1;
+        }
+        if(d[4]!=255)continue;
+        if(count>=m->blocks)return IFS_FS_NO_SPACE;
+        if(!name->page){
+            unsigned b;
+            int rc=take(e,1,&b);if(rc)return rc;
+            uint8_t page[B];zero(page,B);copy(page,name->text,sizeof(name->text));
+            rc=write_page(v,position(b),page,B);if(rc)return rc;
+            name->page=b;changed=1;
+        }
+        put32(d+8,count);
+        e->leaf[count++]=name->page;
+    }
+    if(!changed)return 0;
+    uint8_t node[INODE],*root=m->sb+232;
+    zero(node,INODE);copy(node,root,8);copy(node+36,root+8,64);
+    node[100]=root[72];
+    int rc=save_tree(v,e,node,(uint64_t)count*B);if(rc)return rc;
+    copy(root,node,8);copy(root+8,node+36,64);root[72]=node[100];
+    return 0;
+}
 static int update_dir(Volume *v,Edit *e)
 {
     View *m=&e->next;
+    int names_rc=save_names(v,e);if(names_rc)return names_rc;
     size_t end=(size_t)m->items+1;
     while(end>2&&!m->dir[(end-1)*DIRENT+4])--end;
     unsigned old=pages(u64(m->nodes,0)),count=pages(end*DIRENT);
@@ -114,7 +152,14 @@ static int directory_change(void *p,const char *from,const char *to,uint32_t typ
         uint8_t *inode=m->nodes+((size_t)i)*INODE;
         if(!from)inode_record(inode,0,time_now(v));
         else put32(inode+28,time_now(v));
-        name_record(m->dir+((size_t)i+1)*DIRENT,i+1,to+1,n);
+        uint8_t *d=m->dir+((size_t)i+1)*DIRENT;
+        if(n<=SHORT_NAME)name_record(d,i+1,to+1,n);
+        else{
+            LongName *name=m->names+i;
+            zero(name,sizeof(*name));put16(name->text,n);copy(name->text+2,to+1,n);
+            zero(d,DIRENT);put32(d,i+1);d[4]=255;
+            put32(d+12,long_checksum(to+1,n));
+        }
         rc=update_dir(v,e);
     }
     drop(v,e);return rc;
@@ -271,7 +316,7 @@ static int offline_mount(const IfsFsHostRuntimeV2 *h,void **out,IfsFsVolumeInfoV
     if(!rc)v->dirty=pair->repair;
     drop(v,pair);
     if(rc)return rc;
-    v->token=++generation;*out=(void*)v->token;info(v,o);o->max_name_bytes=SHORT_NAME;
+    v->token=++generation;*out=(void*)v->token;info(v,o);
     return IFS_FS_OK;
 }
 /* An interrupted publication can leave the inactive system half with
