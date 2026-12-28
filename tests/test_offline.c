@@ -148,6 +148,16 @@ int main(int argc,char **argv)
     CHECK(!core->read(mount,"/BLOCKER",0,got,4)&&!memcmp(got,"KEEP",4));
     CHECK(!core->create(mount,"/REUSED",IFS_FS_ENTRY_FILE));
     CHECK(!core->unmount(mount));
+    /* Independent readers can outlive removal of an earlier handle. */
+    void *readers[65]={0};
+    for(unsigned j=0;j<65;j++)CHECK(!core->mount(&ro,&readers[j],&info));
+    CHECK(core->mount(&h,&mount,&info)==IFS_FS_BUSY&&!mount);
+    for(unsigned j=0;j<65;j+=2)CHECK(!core->unmount(readers[j]));
+    for(unsigned j=1;j<65;j+=2){
+        CHECK(!core->read(readers[j],"/BLOCKER",0,got,4)&&!memcmp(got,"KEEP",4));
+        CHECK(!core->unmount(readers[j]));
+    }
+    CHECK(core->unmount(readers[6])==IFS_FS_INVALID);
     /* Cross the single-indirect limit in both directions and relocate
      * the double-indirect tree after displacing a data block. */
     CHECK(!core->mount(&h,&mount,&info));

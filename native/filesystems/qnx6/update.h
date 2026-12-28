@@ -304,18 +304,20 @@ static int offline_mount(const IfsFsHostRuntimeV2 *h,void **out,IfsFsVolumeInfoV
     *out=NULL;
     if(!ifs_fs_host_v2_valid(h))return IFS_FS_INVALID;
     int writer=!(h->capabilities&IFS_FS_HOST_READ_ONLY);
-    for(unsigned i=0;i<SLOTS;i++)
-        if(slots[i].token&&(writer||!(slots[i].host.capabilities&IFS_FS_HOST_READ_ONLY)))
+    for(Volume *it=mounts;it;it=it->next)
+        if(writer||!(it->host.capabilities&IFS_FS_HOST_READ_ONLY))
             return IFS_FS_BUSY;
     if(!writer)return mount_impl(h,out,o);
     if(generation==UINTPTR_MAX)return IFS_FS_BUSY;
-    Volume *v=slots;
-    int rc=discover(h,v);if(rc)return rc;
-    Pair *pair=alloc(v,pair_bytes(v));if(!pair)return IFS_FS_NO_MEMORY;
+    Volume *v=h->allocate(h->context,sizeof(*v));if(!v)return IFS_FS_NO_MEMORY;
+    int rc=discover(h,v);if(rc){h->release(h->context,v);return rc;}
+    Pair *pair=alloc(v,pair_bytes(v));
+    if(!pair){h->release(h->context,v);return IFS_FS_NO_MEMORY;}
     rc=read_pair(v,pair);
     if(!rc)v->dirty=pair->repair;
     drop(v,pair);
-    if(rc)return rc;
+    if(rc){h->release(h->context,v);return rc;}
+    v->next=mounts;mounts=v;
     v->token=++generation;*out=(void*)v->token;info(v,o);
     return IFS_FS_OK;
 }
@@ -342,7 +344,7 @@ static int recover_impl(void *p,uint32_t flags,uint64_t *count)
         if(!rc)*count=1;
     }
     drop(v,pair);
-    if(!rc){current.token=v->token;*v=current;}
+    if(!rc){current.token=v->token;current.next=v->next;*v=current;}
     return rc;
 }
 static int sync_impl(void *p)

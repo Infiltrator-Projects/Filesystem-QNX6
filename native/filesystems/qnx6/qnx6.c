@@ -9,13 +9,13 @@
 #include <stddef.h>
 #include <stdatomic.h>
 enum { SUPER=512,AREA=4096,BOOT=8192,MAX_BLOCK=4096,MAX_LEVEL=5,
-       PTRS=16,INODE=128,DIRENT=32,MAX_NAME=510,SHORT_NAME=27,
-       SLOTS=8 };
+       PTRS=16,INODE=128,DIRENT=32,MAX_NAME=510,SHORT_NAME=27 };
 #define MAGIC UINT32_C(0x68191122)
 #define NONE UINT32_MAX
 typedef struct {uint64_t bytes;uint32_t ptr[PTRS];uint8_t levels;} Tree;
 typedef struct {Tree tree;uint32_t id,mode,uid,gid,type;} Node;
-typedef struct {
+typedef struct Volume {
+    struct Volume *next;
     IfsFsHostRuntimeV2 host;
     uint64_t base,serial;
     uint32_t block,blocks,inodes,free_blocks,variant;
@@ -25,7 +25,7 @@ typedef struct {
     uintptr_t token;
 } Volume;
 typedef struct {Node node;uint32_t length;char name[MAX_NAME+1];} Entry;
-static Volume slots[SLOTS];
+static Volume *mounts;
 static uintptr_t generation;
 static atomic_flag gate=ATOMIC_FLAG_INIT;
 static int enter(void){return !atomic_flag_test_and_set_explicit(&gate,memory_order_acquire);}
@@ -185,7 +185,10 @@ static int discover(const IfsFsHostRuntimeV2 *h,Volume *out)
     *out=found;return IFS_FS_OK;
 }
 static Volume *mounted(void *p)
-{if(p)for(unsigned i=0;i<SLOTS;++i)if(slots[i].token==(uintptr_t)p)return &slots[i];return NULL;}
+{
+    for(Volume *v=mounts;v;v=v->next)if(v->token==(uintptr_t)p)return v;
+    return NULL;
+}
 static void info(const Volume *v,IfsFsVolumeInfoV2 *o)
 {*o=(IfsFsVolumeInfoV2){.structure_bytes=sizeof(*o),.variant=v->variant,.max_name_bytes=MAX_NAME,
 .block_bytes=v->block,.total_bytes=(uint64_t)v->blocks*v->block,.free_bytes=(uint64_t)v->free_blocks*v->block};}
@@ -196,14 +199,23 @@ static int mount_impl(const IfsFsHostRuntimeV2 *h,void **out,IfsFsVolumeInfoV2 *
     if(!out||!o||o->structure_bytes<sizeof(*o))return IFS_FS_INVALID;
     *out=NULL;if(!ifs_fs_host_v2_valid(h))return IFS_FS_INVALID;
     if(!(h->capabilities&IFS_FS_HOST_READ_ONLY))return IFS_FS_ACCESS;
-    unsigned i=0;while(i<SLOTS&&slots[i].token)++i;
-    if(i==SLOTS||generation==UINTPTR_MAX)return IFS_FS_BUSY;
-    int rc=discover(h,&slots[i]);if(rc)return rc;
-    slots[i].token=++generation;*out=(void *)slots[i].token;info(&slots[i],o);return IFS_FS_OK;
+    if(generation==UINTPTR_MAX)return IFS_FS_BUSY;
+    Volume *v=h->allocate(h->context,sizeof(*v));if(!v)return IFS_FS_NO_MEMORY;
+    int rc=discover(h,v);
+    if(rc){h->release(h->context,v);return rc;}
+    v->next=mounts;mounts=v;
+    v->token=++generation;*out=(void *)v->token;info(v,o);return IFS_FS_OK;
 }
 static int unmount_impl(void *p)
-{Volume *v=mounted(p);if(!v)return IFS_FS_INVALID;if(v->plan)v->host.release(v->host.context,v->plan);
- zero(v,sizeof(*v));return IFS_FS_OK;}
+{
+    Volume **link=&mounts;
+    while(*link&&(*link)->token!=(uintptr_t)p)link=&(*link)->next;
+    if(!*link)return IFS_FS_INVALID;
+    Volume *v=*link;*link=v->next;
+    if(v->plan)v->host.release(v->host.context,v->plan);
+    v->host.release(v->host.context,v);
+    return IFS_FS_OK;
+}
 static uint32_t long_checksum(const char *s,uint32_t n)
 {
     uint32_t sum=0;

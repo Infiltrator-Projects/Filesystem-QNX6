@@ -300,16 +300,26 @@ static int read_pair(const Volume *v,Pair *p)
     drop(v,scratch);
     return p->repair?IFS_FS_OK:rc;
 }
+/* The inactive half is often unchanged outside a few pages. Compare
+ * its actual bytes before skipping a write. Preserve the publication
+ * barriers, readback of modified pages and the superblock commit. */
+static int refresh_page(const Volume *v,uint64_t off,const uint8_t *data)
+{
+    uint8_t previous[B];
+    if(cancel(v))return IFS_FS_BUSY;
+    int rc=rd(v,off,previous,B);if(rc)return rc;
+    return same(previous,data,B)?IFS_FS_OK:write_page(v,off,data,B);
+}
 static int publish(const Volume *v,View *m,uint64_t serial)
 {
     header(m,serial);
     int rc=sync_disk(v);
     for(unsigned i=0;!rc&&i<m->maps;i++)
-        rc=write_page(v,position(bitmap(m)+i),m->bits+B*i,B);
+        rc=refresh_page(v,position(bitmap(m)+i),m->bits+(size_t)i*B);
     if(!rc)rc=sync_disk(v);
     if(!rc)rc=system_pages(v,bitmap(m),m->maps,1);
     for(unsigned i=0;!rc&&i<m->tables;i++)
-        rc=write_page(v,position(table(m)+i),m->nodes+(size_t)i*B,B);
+        rc=refresh_page(v,position(table(m)+i),m->nodes+(size_t)i*B);
     if(!rc)rc=system_pages(v,table(m),m->tables,1);
     if(!rc)rc=sync_disk(v);
     if(!rc)rc=write_page(v,anchor(v,m->bank),m->sb,SUPER);
@@ -321,7 +331,7 @@ static int format_impl(const IfsFsHostRuntimeV2 *h,uint32_t variant,const char *
     if(!ifs_fs_host_v2_valid(h))return IFS_FS_INVALID;
     if(h->capabilities&IFS_FS_HOST_READ_ONLY)return IFS_FS_ACCESS;
     if(flags||variant!=1||(label&&*label))return IFS_FS_UNSUPPORTED;
-    for(unsigned i=0;i<SLOTS;i++)if(slots[i].token)return IFS_FS_BUSY;
+    if(mounts)return IFS_FS_BUSY;
     Volume v={0};
     copy(&v.host,h,h->structure_bytes<sizeof(*h)?h->structure_bytes:sizeof(*h));
     if(h->volume_bytes<MIN_BYTES||h->volume_bytes>MAX_BYTES||
