@@ -1,0 +1,239 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Do not allocate from either committed tree. Fresh blocks can replace
+ * payload or indirect nodes, but the old blocks become reusable only
+ * after the serial and both tree roots have crossed a durable boundary.
+ */
+typedef struct {
+    Pair disks;
+    View next;
+    uint32_t leaf[LIMIT];
+    unsigned low,high;
+} Edit;
+static int load_edit(Volume *v,Edit **out)
+{
+    *out=NULL;
+    Edit *e=alloc(v,sizeof(*e));if(!e)return IFS_FS_NO_MEMORY;
+    int rc=read_pair(v,&e->disks);
+    if(!rc&&e->disks.repair)rc=IFS_FS_BUSY;
+    if(!rc&&v->serial==UINT64_MAX)rc=IFS_FS_NO_SPACE;
+    if(rc){drop(v,e);return rc;}
+    View *m=&e->next;
+    copy(m,&e->disks.live,sizeof(*m));
+    m->bank^=1;
+    e->low=reserved(m);e->high=m->blocks;
+    *out=e;return IFS_FS_OK;
+}
+static int writable(Volume *v)
+{
+    if(!v)return IFS_FS_INVALID;
+    if(v->host.capabilities&IFS_FS_HOST_READ_ONLY)return IFS_FS_ACCESS;
+    if(v->plan||v->dirty)return IFS_FS_BUSY;
+    return IFS_FS_OK;
+}
+static int path_name(const char *path,unsigned *n)
+{
+    if(!path||path[0]!='/')return IFS_FS_INVALID;
+    unsigned len=0;while(len<=SHORT_NAME&&path[1+len])++len;
+    if(!plain_name(path+1,len))return IFS_FS_INVALID;
+    *n=len;return IFS_FS_OK;
+}
+static int free_to_use(const Edit *e,unsigned b)
+{
+    return b<e->next.blocks&&!bit(e->disks.live.bits,b)&&
+           !bit(e->disks.prior,b)&&!bit(e->next.bits,b);
+}
+static int take(Edit *e,int high,unsigned *result)
+{
+    while(e->low<e->high){
+        unsigned b=high?--e->high:e->low++;
+        if(free_to_use(e,b)){
+            mark(e->next.bits,b,1);--e->next.free;*result=b;return IFS_FS_OK;
+        }
+    }
+    return IFS_FS_NO_SPACE;
+}
+static void retire(View *m,unsigned b){mark(m->bits,b,0);++m->free;}
+static int commit(Volume *v,Edit *e)
+{
+    View *m=&e->next;
+    put32(m->sb+20,time_now(v));
+    int rc=publish(v,m,v->serial+1);
+    if(rc){v->dirty=1;return rc;}
+    ++v->serial;v->free_blocks=m->free;
+    root_tree(v,m->sb+72,&v->inode_table);
+    return IFS_FS_OK;
+}
+static int update_dir(Volume *v,Edit *e)
+{
+    View *m=&e->next;
+    unsigned b;int rc=take(e,1,&b);if(rc)return rc;
+    retire(m,u32(m->nodes+36,0));put32(m->nodes+36,b);
+    put64(m->nodes,(m->files+2)*DIRENT);
+    put32(m->nodes+20,time_now(v));put32(m->nodes+28,time_now(v));
+    rc=write_page(v,position(b),m->dir,B);
+    return rc?rc:commit(v,e);
+}
+static int directory_change(void *p,const char *from,const char *to,uint32_t type)
+{
+    Volume *v=mounted(p);int rc=writable(v);if(rc)return rc;
+    if(type!=IFS_FS_ENTRY_FILE)return IFS_FS_UNSUPPORTED;
+    unsigned n,a=0;
+    rc=path_name(to,&n);if(!rc&&from)rc=path_name(from,&a);
+    if(rc)return rc;
+    Edit *e;rc=load_edit(v,&e);if(rc)return rc;
+    View *m=&e->next;
+    int old=from?find_name(m,from+1,a):0;
+    if(old<0)rc=IFS_FS_NOT_FOUND;
+    else if(find_name(m,to+1,n)>0)rc=IFS_FS_EXISTS;
+    else if(!from&&m->files==ITEMS-1)rc=IFS_FS_NO_SPACE;
+    else{
+        unsigned i=from?(unsigned)old:++m->files;
+        uint8_t *inode=m->nodes+i*INODE;
+        if(!from)inode_record(inode,0,time_now(v));
+        else put32(inode+28,time_now(v));
+        name_record(m->dir+(i+1)*DIRENT,i+1,to+1,n);
+        rc=update_dir(v,e);
+    }
+    drop(v,e);return rc;
+}
+static int leaves(const Volume *v,const uint8_t *node,uint32_t *out)
+{
+    unsigned n=pages(u64(node,0));
+    if(n>LIMIT)return IFS_FS_CORRUPT;
+    uint8_t raw[B];
+    for(unsigned i=0;i<n;i++){
+        if(n<=PTRS)out[i]=u32(node+36+4*i,0);
+        else{
+            if(i%FAN==0){
+                unsigned page=u32(node+36+4*(i/FAN),0);
+                if(page>=v->blocks)return IFS_FS_CORRUPT;
+                int rc=rd(v,position(page),raw,B);if(rc)return rc;
+            }
+            out[i]=u32(raw+(i%FAN)*4,0);
+        }
+        if(out[i]>=v->blocks)return IFS_FS_CORRUPT;
+    }
+    return IFS_FS_OK;
+}
+static int save_tree(Volume *v,Edit *e,uint8_t *node,uint64_t size)
+{
+    unsigned count=pages(size),old=pages(u64(node,0));
+    if(old>PTRS)for(unsigned j=0;j<(old+FAN-1)/FAN;j++)
+        retire(&e->next,u32(node+36+4*j,0));
+    put64(node,size);node[100]=(uint8_t)(count>PTRS);
+    for(unsigned j=0;j<PTRS;j++)put32(node+36+4*j,NONE);
+    if(count<=PTRS){
+        for(unsigned j=0;j<count;j++)put32(node+36+4*j,e->leaf[j]);
+        return IFS_FS_OK;
+    }
+    uint8_t page[B];
+    for(unsigned i=0;i<count;i+=FAN){
+        for(unsigned j=0;j<FAN;j++)put32(page+4*j,i+j<count?e->leaf[i+j]:NONE);
+        unsigned b;int rc=take(e,1,&b);if(rc)return rc;
+        rc=write_page(v,position(b),page,B);if(rc)return rc;
+        put32(node+36+4*(i/FAN),b);
+    }
+    return IFS_FS_OK;
+}
+/* dest is zero for a user write. A relocation retains file timestamps
+ * and copies the complete file, including any partially filled tail. */
+static int replace_data(Volume *v,Edit *e,unsigned index,uint64_t at,
+                        const uint8_t *src,unsigned bytes,unsigned dest)
+{
+    View *m=&e->next;
+    uint8_t *node=m->nodes+index*INODE;
+    uint64_t old=u64(node,0),end=at+bytes,size=old>end?old:end;
+    if(size>(uint64_t)LIMIT*B)return IFS_FS_NO_SPACE;
+    int rc=leaves(v,node,e->leaf);if(rc)return rc;
+    unsigned count=pages(size);
+    uint8_t block[B];
+    for(unsigned i=0;i<count;i++){
+        uint64_t a=(uint64_t)i*B,z=a+B;
+        if(!dest&&z<=old&&(z<=at||a>=end))continue;
+        if(!dest&&size==old&&(z<=at||a>=end))continue;
+        if(a<old){
+            unsigned prior=e->leaf[i];
+            rc=rd(v,position(prior),block,B);if(rc)return rc;
+            if(old<z)zero(block+(old-a),(size_t)(z-old));
+            retire(m,prior);
+        }else zero(block,B);
+        if(bytes&&a<end&&z>at){
+            uint64_t begin=a>at?a:at,stop=z<end?z:end;
+            copy(block+(begin-a),src+(begin-at),(size_t)(stop-begin));
+        }
+        unsigned b;
+        if(dest){
+            b=dest+i;if(!free_to_use(e,b))return IFS_FS_BUSY;
+            mark(m->bits,b,1);--m->free;
+        }else{rc=take(e,0,&b);if(rc)return rc;}
+        rc=write_page(v,position(b),block,B);if(rc)return rc;
+        e->leaf[i]=b;
+    }
+    if(!dest){put32(node+20,time_now(v));put32(node+28,time_now(v));}
+    rc=save_tree(v,e,node,size);
+    return rc?rc:commit(v,e);
+}
+static int write_impl(void *p,const char *path,uint64_t at,const void *src,uint32_t n)
+{
+    Volume *v=mounted(p);int rc=writable(v);if(rc)return rc;
+    if((n&&!src)||at>v->host.volume_bytes||n>v->host.volume_bytes-at)return IFS_FS_INVALID;
+    unsigned len;rc=path_name(path,&len);if(rc)return rc;
+    Edit *e;rc=load_edit(v,&e);if(rc)return rc;
+    int i=find_name(&e->next,path+1,len);
+    if(i<0)rc=IFS_FS_NOT_FOUND;
+    else if(n)rc=replace_data(v,e,(unsigned)i,at,src,n,0);
+    drop(v,e);return rc;
+}
+static int offline_mount(const IfsFsHostRuntimeV2 *h,void **out,IfsFsVolumeInfoV2 *o)
+{
+    if(!out||!o||o->structure_bytes<sizeof(*o))return IFS_FS_INVALID;
+    *out=NULL;
+    if(!ifs_fs_host_v2_valid(h))return IFS_FS_INVALID;
+    int writer=!(h->capabilities&IFS_FS_HOST_READ_ONLY);
+    for(unsigned i=0;i<SLOTS;i++)
+        if(slots[i].token&&(writer||!(slots[i].host.capabilities&IFS_FS_HOST_READ_ONLY)))
+            return IFS_FS_BUSY;
+    if(!writer)return mount_impl(h,out,o);
+    if(generation==UINTPTR_MAX)return IFS_FS_BUSY;
+    Volume *v=slots;
+    int rc=discover(h,v);if(rc)return rc;
+    Pair *pair=alloc(v,sizeof(*pair));if(!pair)return IFS_FS_NO_MEMORY;
+    rc=read_pair(v,pair);
+    if(!rc)v->dirty=pair->repair;
+    drop(v,pair);
+    if(rc)return rc;
+    v->token=++generation;*out=(void*)v->token;info(v,o);o->max_name_bytes=SHORT_NAME;
+    return IFS_FS_OK;
+}
+/* An interrupted publication can leave the inactive system half with
+ * new allocation bits but old inode pointers. Rebuild only that invalid
+ * secondary generation, using the complete, validated live snapshot.
+ * Never promote an older root over an inconsistent active one. */
+static int recover_impl(void *p,uint32_t flags,uint64_t *count)
+{
+    if(!count||flags)return IFS_FS_INVALID;
+    *count=0;
+    Volume *v=mounted(p);if(!v)return IFS_FS_INVALID;
+    if(v->host.capabilities&IFS_FS_HOST_READ_ONLY)return IFS_FS_ACCESS;
+    if(v->plan)return IFS_FS_BUSY;
+    Volume current;
+    int rc=discover(&v->host,&current);if(rc)return rc;
+    Pair *pair=alloc(v,sizeof(*pair));if(!pair)return IFS_FS_NO_MEMORY;
+    rc=read_pair(&current,pair);
+    if(!rc&&pair->repair){
+        pair->live.bank^=1;
+        rc=publish(&current,&pair->live,current.serial-1);
+        if(!rc)rc=read_pair(&current,pair);
+        if(!rc&&pair->repair)rc=IFS_FS_CORRUPT;
+        if(!rc)*count=1;
+    }
+    drop(v,pair);
+    if(!rc){current.token=v->token;*v=current;}
+    return rc;
+}
+static int sync_impl(void *p)
+{
+    Volume *v=mounted(p);if(!v)return IFS_FS_INVALID;
+    if(v->host.capabilities&IFS_FS_HOST_READ_ONLY)return IFS_FS_ACCESS;
+    return v->dirty?IFS_FS_BUSY:sync_disk(v);
+}

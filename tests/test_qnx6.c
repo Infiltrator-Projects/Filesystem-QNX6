@@ -75,7 +75,7 @@ int main(int argc,char **argv)
     const IfsFsMetadataOpsV2 *meta=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
     const IfsFsDefragOpsV2 *d=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
     assert(d&&d->map);
-    assert(core&&meta&&meta->readlink&&!core->write);
+    assert(core&&meta&&meta->readlink&&core->write);
     for(unsigned variant=1;variant<=3;++variant)for(unsigned boot=0;boot<=1;++boot){
         if(variant==3&&boot)continue;
         fixture(variant,boot);
@@ -88,6 +88,8 @@ int main(int argc,char **argv)
             assert(core->mount(&h,&v,&i)==0&&v&&i.variant==variant&&i.total_bytes==N*B&&i.free_bytes==100*B);
             assert(core->mount(&h,&other,&i)==0&&other!=v);
             char name[511],path[520];IfsFsEntryV2 e={.structure_bytes=sizeof e,.name=name,.name_capacity=sizeof name};
+            assert(core->write(v,"/short.bin",0,"x",1)==IFS_FS_ACCESS);
+            assert(core->create(v,"/new",IFS_FS_ENTRY_FILE)==IFS_FS_ACCESS);
             assert(core->stat(v,"/",&e)==0&&e.type==IFS_FS_ENTRY_DIRECTORY);
             assert(core->directory_entry(v,"/",0,&e)==0&&!strcmp(name,"short.bin"));
             assert(core->directory_entry(v,"/",1,&e)==0&&!strcmp(name,longname));

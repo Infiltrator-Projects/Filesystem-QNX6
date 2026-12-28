@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Independent QNX6 Power-Safe read-only filesystem implementation.
+ * Independent QNX6 Power-Safe filesystem implementation.
  * On-disk references: Linux v6.12.107 qnx6_fs.h and fs/qnx6, original
  * format implementation by Kai Bankett; Filesystems/native/filesystems/qnx6.
  * All storage and allocation use the canonical Common V2 runtime.
@@ -19,7 +19,8 @@ typedef struct {
     IfsFsHostRuntimeV2 host;
     uint64_t base,serial;
     uint32_t block,blocks,inodes,free_blocks,variant;
-    unsigned be,mmi;
+    unsigned be,mmi,dirty;
+    void *plan;
     Tree inode_table,longfile;
     uintptr_t token;
 } Volume;
@@ -201,7 +202,8 @@ static int mount_impl(const IfsFsHostRuntimeV2 *h,void **out,IfsFsVolumeInfoV2 *
     slots[i].token=++generation;*out=(void *)slots[i].token;info(&slots[i],o);return IFS_FS_OK;
 }
 static int unmount_impl(void *p)
-{Volume *v=mounted(p);if(!v)return IFS_FS_INVALID;zero(v,sizeof(*v));return IFS_FS_OK;}
+{Volume *v=mounted(p);if(!v)return IFS_FS_INVALID;if(v->plan)v->host.release(v->host.context,v->plan);
+ zero(v,sizeof(*v));return IFS_FS_OK;}
 static uint32_t long_checksum(const char *s,uint32_t n)
 {
     uint32_t sum=0;
@@ -332,6 +334,7 @@ static int map_impl(void *handle,const char *path,uint64_t first,IfsFsExtentV2 *
     return count?IFS_FS_OK:IFS_FS_END;
 }
 #include "power.h"
+#include "update.h"
 static int check_impl(void *handle,uint32_t flags,uint64_t *errors)
 {
     if(!errors||flags)return IFS_FS_INVALID;
@@ -361,7 +364,7 @@ static int space_impl(void *handle,uint64_t cursor,IfsFsAllocationRangeV2 *out,
 }
 #define WRAP(name,args,call) static int name args{if(!enter())return IFS_FS_BUSY;return leave(call);}
 WRAP(probe,(const IfsFsHostRuntimeV2 *h,uint32_t *v),probe_impl(h,v))
-WRAP(mount,(const IfsFsHostRuntimeV2 *h,void **p,IfsFsVolumeInfoV2 *o),mount_impl(h,p,o))
+WRAP(mount,(const IfsFsHostRuntimeV2 *h,void **p,IfsFsVolumeInfoV2 *o),offline_mount(h,p,o))
 WRAP(unmount,(void *p),unmount_impl(p))
 WRAP(stat_path,(void *p,const char *s,IfsFsEntryV2 *o),stat_impl(p,s,o))
 WRAP(list_path,(void *p,const char *s,uint32_t i,IfsFsEntryV2 *o),list_impl(p,s,i,o))
@@ -374,14 +377,21 @@ WRAP(check_volume,(void*h,uint32_t f,uint64_t*n),check_impl(h,f,n))
 WRAP(space_map,(void*h,uint64_t a,IfsFsAllocationRangeV2*out,uint32_t n,uint32_t*w),space_impl(h,a,out,n,w))
 static const IfsFsAllocationOpsV2 allocation_ops={
     .header={2,sizeof(allocation_ops),IFS_FS_GROUP_ALLOCATION,0,IFS_FS_ALLOCATION_MAP},.map=space_map};
+WRAP(create_file,(void*p,const char*s,uint32_t t),directory_change(p,NULL,s,t))
+WRAP(rename_file,(void*p,const char*a,const char*b),directory_change(p,a,b,IFS_FS_ENTRY_FILE))
+WRAP(write_file,(void*h,const char*p,uint64_t a,const void*s,uint32_t n),write_impl(h,p,a,s,n))
+WRAP(sync_volume,(void*h),sync_impl(h))
+WRAP(recover_volume,(void*h,uint32_t f,uint64_t*n),recover_impl(h,f,n))
 WRAP(file_map,(void*h,const char*p,uint64_t a,IfsFsExtentV2*out,uint32_t n,uint32_t*w),map_impl(h,p,a,out,n,w))
 static const IfsFsDefragOpsV2 defrag_ops={
-    .header={2,sizeof(defrag_ops),IFS_FS_GROUP_DEFRAG,0,IFS_FS_DEFRAG_MAP},
-    .map=file_map};
+    .header={2,sizeof(defrag_ops),IFS_FS_GROUP_DEFRAG,0,IFS_FS_DEFRAG_MAP|IFS_FS_DEFRAG_RECOVER},
+    .map=file_map,.recover=recover_volume};
 static const IfsFsCoreOpsV2 core={
- .header={2,sizeof(core),IFS_FS_GROUP_CORE,0,IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|IFS_FS_CORE_STAT|IFS_FS_CORE_LIST|IFS_FS_CORE_READ},
+ .header={2,sizeof(core),IFS_FS_GROUP_CORE,0,IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|IFS_FS_CORE_STAT|IFS_FS_CORE_LIST|IFS_FS_CORE_READ|IFS_FS_CORE_CREATE|IFS_FS_CORE_WRITE|IFS_FS_CORE_RENAME},
+ .create=create_file,.write=write_file,.rename=rename_file,
  .probe=probe,.mount=mount,.unmount=unmount,.stat=stat_path,.directory_entry=list_path,.read=read_path};
-static const IfsFsVolumeOpsV2 volume={.header={2,sizeof(volume),IFS_FS_GROUP_VOLUME,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_CHECK},
+static const IfsFsVolumeOpsV2 volume={.header={2,sizeof(volume),IFS_FS_GROUP_VOLUME,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_REPAIR|IFS_FS_VOLUME_SYNC},
+ .sync=sync_volume,.repair=recover_volume,
  .query=query,.format=format_volume,.check=check_volume};
 static const IfsFsMetadataOpsV2 meta={.header={2,sizeof(meta),IFS_FS_GROUP_METADATA,0,IFS_FS_META_GET_MODE|IFS_FS_META_READLINK},.get=metadata,.readlink=readlink_path};
 static const IfsFsGroupHeaderV2 *group(uint32_t id,uint32_t lo,uint32_t hi)
