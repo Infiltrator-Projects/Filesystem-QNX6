@@ -5,7 +5,7 @@
  * Keep the general reader independent of the narrower update profile.
  */
 #include <infiltratr/filesystem_block_map_v2.h>
-enum { B=4096, FIRST=BOOT+AREA, ITEMS=B/INODE, FAN=B/4, LIMIT=FAN*PTRS,
+enum { B=4096, FIRST=BOOT+AREA, ITEMS=B/INODE, FAN=B/4,
        MAP_BYTES=16*B, MIN_BYTES=16u<<20 };
 typedef struct {
     uint32_t blocks,maps,bank,free,files;
@@ -111,6 +111,24 @@ static int own(const View *m,uint8_t *seen,unsigned b,unsigned *total)
     mark(seen,b,1);(*total)++;
     return IFS_FS_OK;
 }
+/* A 4 KiB pointer page addresses 1,024 children. Two indirections
+ * reach every block in a volume covered by the Power-Safe bitmap. */
+static unsigned depth_for(unsigned n){return n>PTRS*FAN?2u:n>PTRS?1u:0u;}
+static int inspect_tree(const Volume *v,View *m,uint8_t *seen,unsigned *used,
+                        const uint8_t *ptr,unsigned slots,unsigned level,unsigned *left)
+{
+    for(unsigned j=0;j<slots;j++){
+        unsigned b=u32(ptr+4*j,0);
+        if(!*left){if(b!=NONE)return IFS_FS_CORRUPT;continue;}
+        if(own(m,seen,b,used))return IFS_FS_CORRUPT;
+        if(!level){--*left;continue;}
+        if(cancel(v))return IFS_FS_BUSY;
+        uint8_t page[B];
+        int rc=rd(v,position(b),page,B);if(rc)return rc;
+        rc=inspect_tree(v,m,seen,used,page,FAN,level-1,left);if(rc)return rc;
+    }
+    return 0;
+}
 /* Reconstruct ownership independently of the allocation bits. Every
  * used pointer is visited once, including each indirect page itself. */
 static int inspect(const Volume *v,View *m,uint8_t *seen)
@@ -121,32 +139,20 @@ static int inspect(const Volume *v,View *m,uint8_t *seen)
     unsigned used=reserved(m);
     for(unsigned b=0;b<used;b++)mark(seen,b,1);
     for(unsigned b=m->blocks;b<m->maps*8*B;b++)mark(seen,b,1);
-    uint8_t page[B],blank[B];zero(blank,B);
+    uint8_t blank[B];zero(blank,B);
     unsigned objects=0;
     for(unsigned i=0;i<ITEMS;i++){
         const uint8_t *p=m->nodes+i*INODE;
         if(i&&same(p,blank,INODE))continue;
         ++objects;
         uint64_t size=u64(p,0);
-        if(size>(uint64_t)LIMIT*B||(!i&&(size<2*DIRENT||size>(ITEMS+1)*DIRENT||size%DIRENT))||
+        if(size>(uint64_t)m->blocks*B||(!i&&(size<2*DIRENT||size>(ITEMS+1)*DIRENT||size%DIRENT))||
            u16(p+32,0)!=(i?0100644u:0040755u)||p[101]!=(i?3:1)||
            u16(p+34,0)||!same(p+102,blank,26))return IFS_FS_CORRUPT;
-        unsigned left=pages(size),level=left>PTRS;
+        unsigned left=pages(size),level=depth_for(left);
         if(p[100]!=level)return IFS_FS_CORRUPT;
-        for(unsigned j=0;j<PTRS;j++){
-            unsigned b=u32(p+36+j*4,0);
-            if(!left){if(b!=NONE)return IFS_FS_CORRUPT;continue;}
-            if(own(m,seen,b,&used))return IFS_FS_CORRUPT;
-            if(!level){--left;continue;}
-            if(cancel(v))return IFS_FS_BUSY;
-            rc=rd(v,position(b),page,B);if(rc)return rc;
-            for(unsigned k=0;k<FAN;k++){
-                unsigned data=u32(page+k*4,0);
-                if(!left){if(data!=NONE)return IFS_FS_CORRUPT;continue;}
-                if(own(m,seen,data,&used))return IFS_FS_CORRUPT;
-                --left;
-            }
-        }
+        rc=inspect_tree(v,m,seen,&used,p+36,PTRS,level,&left);
+        if(rc||left)return rc?rc:IFS_FS_CORRUPT;
     }
     if(objects!=m->files+1||m->free!=m->blocks-used||
        !same(seen,m->bits,m->maps*B))return IFS_FS_CORRUPT;

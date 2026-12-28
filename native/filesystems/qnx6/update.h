@@ -6,14 +6,15 @@
 typedef struct {
     Pair disks;
     View next;
-    uint32_t leaf[LIMIT];
     unsigned low,high;
     const uint8_t *avoid;
+    uint32_t leaf[];
 } Edit;
 static int load_edit(Volume *v,Edit **out)
 {
     *out=NULL;
-    Edit *e=alloc(v,sizeof(*e));if(!e)return IFS_FS_NO_MEMORY;
+    if(!v->blocks||v->blocks>MAP_BYTES*8)return IFS_FS_UNSUPPORTED;
+    Edit *e=alloc(v,sizeof(*e)+(size_t)v->blocks*sizeof(uint32_t));if(!e)return IFS_FS_NO_MEMORY;
     int rc=read_pair(v,&e->disks);
     if(!rc&&e->disks.repair)rc=IFS_FS_BUSY;
     if(!rc&&v->serial==UINT64_MAX)rc=IFS_FS_NO_SPACE;
@@ -104,44 +105,63 @@ static int directory_change(void *p,const char *from,const char *to,uint32_t typ
     }
     drop(v,e);return rc;
 }
+/* Use the same walk for collecting data pointers and retiring only
+ * the old metadata. The live and preceding banks remain protected by take. */
+static int visit(const Volume *v,const uint8_t *ptr,unsigned slots,unsigned level,
+                 unsigned *left,uint32_t **out,View *retiring)
+{
+    for(unsigned j=0;j<slots&&*left;j++){
+        unsigned b=u32(ptr+4*j,0);
+        if(b>=v->blocks)return IFS_FS_CORRUPT;
+        if(level){
+            if(cancel(v))return IFS_FS_BUSY;
+            uint8_t page[B];
+            int rc=rd(v,position(b),page,B);if(rc)return rc;
+            rc=visit(v,page,FAN,level-1,left,out,retiring);if(rc)return rc;
+            if(retiring)retire(retiring,b);
+        }else{
+            if(out)*(*out)++=b;
+            --*left;
+        }
+    }
+    return 0;
+}
 static int leaves(const Volume *v,const uint8_t *node,uint32_t *out)
 {
-    unsigned n=pages(u64(node,0));
-    if(n>LIMIT)return IFS_FS_CORRUPT;
-    uint8_t raw[B];
-    for(unsigned i=0;i<n;i++){
-        if(n<=PTRS)out[i]=u32(node+36+4*i,0);
-        else{
-            if(i%FAN==0){
-                unsigned page=u32(node+36+4*(i/FAN),0);
-                if(page>=v->blocks)return IFS_FS_CORRUPT;
-                int rc=rd(v,position(page),raw,B);if(rc)return rc;
+    unsigned left=pages(u64(node,0));
+    if(left>v->blocks||node[100]!=depth_for(left))return IFS_FS_CORRUPT;
+    int rc=visit(v,node+36,PTRS,node[100],&left,&out,NULL);
+    return rc?rc:left?IFS_FS_CORRUPT:0;
+}
+static int store_branch(Volume *v,Edit *e,uint8_t *ptr,unsigned slots,unsigned level,
+                        unsigned count,unsigned *cursor)
+{
+    for(unsigned j=0;j<slots;j++){
+        unsigned b=NONE;
+        if(*cursor<count){
+            if(!level)b=e->leaf[(*cursor)++];
+            else{
+                uint8_t page[B];
+                int rc=store_branch(v,e,page,FAN,level-1,count,cursor);if(rc)return rc;
+                rc=take(e,1,&b);if(rc)return rc;
+                rc=write_page(v,position(b),page,B);if(rc)return rc;
             }
-            out[i]=u32(raw+(i%FAN)*4,0);
         }
-        if(out[i]>=v->blocks)return IFS_FS_CORRUPT;
+        put32(ptr+4*j,b);
     }
-    return IFS_FS_OK;
+    return 0;
 }
 static int save_tree(Volume *v,Edit *e,uint8_t *node,uint64_t size)
 {
-    unsigned count=pages(size),old=pages(u64(node,0));
-    if(old>PTRS)for(unsigned j=0;j<(old+FAN-1)/FAN;j++)
-        retire(&e->next,u32(node+36+4*j,0));
-    put64(node,size);node[100]=(uint8_t)(count>PTRS);
-    for(unsigned j=0;j<PTRS;j++)put32(node+36+4*j,NONE);
-    if(count<=PTRS){
-        for(unsigned j=0;j<count;j++)put32(node+36+4*j,e->leaf[j]);
-        return IFS_FS_OK;
+    unsigned count=pages(size),old=pages(u64(node,0)),cursor=0;
+    if(count>v->blocks||node[100]!=depth_for(old))return IFS_FS_CORRUPT;
+    if(old>PTRS){
+        int rc=visit(v,node+36,PTRS,node[100],&old,NULL,&e->next);
+        if(rc||old)return rc?rc:IFS_FS_CORRUPT;
     }
-    uint8_t page[B];
-    for(unsigned i=0;i<count;i+=FAN){
-        for(unsigned j=0;j<FAN;j++)put32(page+4*j,i+j<count?e->leaf[i+j]:NONE);
-        unsigned b;int rc=take(e,1,&b);if(rc)return rc;
-        rc=write_page(v,position(b),page,B);if(rc)return rc;
-        put32(node+36+4*(i/FAN),b);
-    }
-    return IFS_FS_OK;
+    put64(node,size);node[100]=(uint8_t)depth_for(count);
+    int rc=store_branch(v,e,node+36,PTRS,node[100],count,&cursor);
+    return rc?rc:cursor!=count?IFS_FS_NO_SPACE:0;
 }
 /* dest is zero for a user write. A relocation retains file timestamps
  * and copies the complete file, including any partially filled tail. */
@@ -151,7 +171,7 @@ static int replace_data(Volume *v,Edit *e,unsigned index,uint64_t at,
     View *m=&e->next;
     uint8_t *node=m->nodes+index*INODE;
     uint64_t old=u64(node,0),end=at+bytes,size=old>end?old:end;
-    if(size>(uint64_t)LIMIT*B)return IFS_FS_NO_SPACE;
+    if(size>(uint64_t)v->blocks*B)return IFS_FS_NO_SPACE;
     int rc=leaves(v,node,e->leaf);if(rc)return rc;
     unsigned count=pages(size);
     uint8_t block[B];
@@ -195,7 +215,7 @@ static int write_impl(void *p,const char *path,uint64_t at,const void *src,uint3
 static int resize_impl(void *p,const char *path,uint64_t length,int remove)
 {
     Volume *v=mounted(p);int rc=writable(v);if(rc)return rc;
-    if(length>(uint64_t)LIMIT*B)return IFS_FS_NO_SPACE;
+    if(length>(uint64_t)v->blocks*B)return IFS_FS_NO_SPACE;
     unsigned n;rc=path_name(path,&n);if(rc)return rc;
     Edit *e;rc=load_edit(v,&e);if(rc)return rc;
     View *m=&e->next;

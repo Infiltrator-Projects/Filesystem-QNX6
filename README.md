@@ -29,7 +29,7 @@ The [native engine](native/filesystems/qnx6/qnx6.c) verifies the CRC of each sup
 
 ## 4. Integrity, mutation, allocation and recovery
 
-The offline writer needs exclusive, durable access. It handles 16 MiB through 2 GiB in 4 KiB blocks, up to 31 root files, 27-byte names and 64 MiB per file. It refuses unfamiliar layouts. See [the migration record](MIGRATION_STATUS.md) for recovery behaviour and limitations.
+The offline writer needs exclusive, durable access. It handles 16 MiB through 2 GiB in 4 KiB blocks, up to 31 root files, 27-byte names and direct, single-indirect or double-indirect files as space permits, including space for the preceding bank and copy-on-write metadata. It refuses unfamiliar layouts. See [the migration record](MIGRATION_STATUS.md) for recovery behaviour and limitations.
 
 ## 5. Build, installation and release
 

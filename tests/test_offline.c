@@ -60,7 +60,7 @@ int main(int argc,char **argv)
     const IfsFsCoreOpsV2 *core=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
     const IfsFsVolumeOpsV2 *vol=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_VOLUME);
     if(!core || !vol || !vol->format)return 2;
-    Media m={.sector=(uint32_t)strtoul(argv[3],NULL,10),.bytes=128ull*1024u*1024u};
+    Media m={.sector=(uint32_t)strtoul(argv[3],NULL,10),.bytes=256ull*1024u*1024u};
     uint32_t variant=1;
     m.fd=open(argv[2],O_CREAT|O_EXCL|O_NOFOLLOW|O_RDWR,0600);
     if(m.fd<0)return 2;
@@ -148,6 +148,32 @@ int main(int argc,char **argv)
     CHECK(!core->read(mount,"/BLOCKER",0,got,4)&&!memcmp(got,"KEEP",4));
     CHECK(!core->create(mount,"/REUSED",IFS_FS_ENTRY_FILE));
     CHECK(!core->unmount(mount));
+    /* Cross the single-indirect limit in both directions and relocate
+     * the double-indirect tree after displacing a data block. */
+    CHECK(!core->mount(&h,&mount,&info));
+    const uint64_t edge=64ull<<20;
+    CHECK(!core->write(mount,"/REUSED",edge-2,"abcd",4));
+    CHECK(!core->write(mount,"/REUSED",8192,"move",4));
+    CHECK(!core->unmount(mount));
+    CHECK(!core->mount(&h,&mount,&info));
+    CHECK(!core->read(mount,"/REUSED",edge-4,got,6)&&!memcmp(got,"\0\0abcd",6));
+    void *wide=NULL;
+    uint64_t moved_wide=0,errors_wide=0;
+    CHECK(!d->plan(mount,"/REUSED",10,&wide)&&wide);
+    CHECK(!d->execute(mount,wide,&moved_wide)&&moved_wide>=edge+2);
+    CHECK(!d->verify(mount,wide));
+    d->release_plan(mount,wide);
+    CHECK(!core->unmount(mount));
+    CHECK(!core->mount(&h,&mount,&info));
+    CHECK(!core->read(mount,"/REUSED",8192,got,4)&&!memcmp(got,"move",4));
+    CHECK(!core->read(mount,"/REUSED",edge-2,got,4)&&!memcmp(got,"abcd",4));
+    CHECK(!core->truncate(mount,"/REUSED",edge));
+    CHECK(!core->truncate(mount,"/REUSED",edge+2));
+    CHECK(!core->read(mount,"/REUSED",edge-2,got,4)&&!memcmp(got,"ab\0\0",4));
+    CHECK(!core->truncate(mount,"/REUSED",8196));
+    CHECK(!vol->check(mount,0,&errors_wide)&&!errors_wide);
+    CHECK(!core->unmount(mount));
+    printf("QNX6 sector %u direct, single and double indirect resize, relocation and remount PASS\n",m.sector);
     /* Damage only the active allocation bitmap. A lower serial is not
      * a licence to roll back or to silently discard a published root. */
     unsigned char a[512],b[512],byte;
