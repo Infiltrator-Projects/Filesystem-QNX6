@@ -299,6 +299,38 @@ static int metadata_impl(void *p,const char *path,IfsFsMetadataV2 *o)
     *o=(IfsFsMetadataV2){.structure_bytes=sizeof(*o),.mask=IFS_FS_META_GET_MODE,
        .mode=e.node.mode,.owner=e.node.uid,.group=e.node.gid};return IFS_FS_OK;
 }
+/* The cursor counts coalesced extents, not blocks. Walk the selected
+ * inode's real pointer tree even on foreign and big-endian volumes. */
+static int map_impl(void *handle,const char *path,uint64_t first,IfsFsExtentV2 *out,
+                    uint32_t capacity,uint32_t *written)
+{
+    if(!written)return IFS_FS_INVALID;
+    *written=0;
+    Volume *v=mounted(handle);
+    if(!v||!out||!capacity)return IFS_FS_INVALID;
+    Entry entry;int rc=resolve(v,path,&entry);if(rc)return rc;
+    if(entry.node.type!=IFS_FS_ENTRY_FILE)return IFS_FS_UNSUPPORTED;
+    const Tree *tree=&entry.node.tree;
+    uint64_t ordinal=0;
+    uint32_t count=0;
+    IfsFsExtentV2 span={0};
+    for(uint64_t at=0;at<tree->bytes;at+=v->block){
+        if(cancel(v))return IFS_FS_BUSY;
+        uint32_t block;
+        rc=physical(v,tree,at/v->block,&block);if(rc)return rc;
+        uint64_t address=v->base+(uint64_t)block*v->block;
+        if(span.length&&span.physical_offset+span.length!=address){
+            if(ordinal++>=first)out[count++]=span;
+            if(count==capacity){*written=count;return IFS_FS_OK;}
+            span.length=0;
+        }
+        if(!span.length)span=(IfsFsExtentV2){.logical_offset=at,.physical_offset=address};
+        span.length+=tree->bytes-at<v->block?tree->bytes-at:v->block;
+    }
+    if(span.length&&ordinal>=first)out[count++]=span;
+    *written=count;
+    return count?IFS_FS_OK:IFS_FS_END;
+}
 #define WRAP(name,args,call) static int name args{if(!enter())return IFS_FS_BUSY;return leave(call);}
 WRAP(probe,(const IfsFsHostRuntimeV2 *h,uint32_t *v),probe_impl(h,v))
 WRAP(mount,(const IfsFsHostRuntimeV2 *h,void **p,IfsFsVolumeInfoV2 *o),mount_impl(h,p,o))
@@ -309,14 +341,22 @@ WRAP(read_path,(void *p,const char *s,uint64_t a,void *b,uint32_t n),read_impl(p
 WRAP(readlink_path,(void *p,const char *s,char *b,uint32_t c,uint32_t *n),readlink_impl(p,s,b,c,n))
 WRAP(query,(void *p,IfsFsVolumeInfoV2 *o),query_impl(p,o))
 WRAP(metadata,(void *p,const char *s,IfsFsMetadataV2 *o),metadata_impl(p,s,o))
+WRAP(file_map,(void*h,const char*p,uint64_t a,IfsFsExtentV2*out,uint32_t n,uint32_t*w),map_impl(h,p,a,out,n,w))
+static const IfsFsDefragOpsV2 defrag_ops={
+    .header={2,sizeof(defrag_ops),IFS_FS_GROUP_DEFRAG,0,IFS_FS_DEFRAG_MAP},
+    .map=file_map};
 static const IfsFsCoreOpsV2 core={
  .header={2,sizeof(core),IFS_FS_GROUP_CORE,0,IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|IFS_FS_CORE_STAT|IFS_FS_CORE_LIST|IFS_FS_CORE_READ},
  .probe=probe,.mount=mount,.unmount=unmount,.stat=stat_path,.directory_entry=list_path,.read=read_path};
 static const IfsFsVolumeOpsV2 volume={.header={2,sizeof(volume),IFS_FS_GROUP_VOLUME,0,IFS_FS_VOLUME_QUERY},.query=query};
 static const IfsFsMetadataOpsV2 meta={.header={2,sizeof(meta),IFS_FS_GROUP_METADATA,0,IFS_FS_META_GET_MODE|IFS_FS_META_READLINK},.get=metadata,.readlink=readlink_path};
 static const IfsFsGroupHeaderV2 *group(uint32_t id,uint32_t lo,uint32_t hi)
-{if(lo>2||hi<2)return NULL;if(id==IFS_FS_GROUP_CORE)return &core.header;if(id==IFS_FS_GROUP_VOLUME)return &volume.header;if(id==IFS_FS_GROUP_METADATA)return &meta.header;return NULL;}
+{if(lo>2||hi<2)return NULL;if(id==IFS_FS_GROUP_DEFRAG)return &defrag_ops.header;
+ if(id==IFS_FS_GROUP_CORE)return &core.header;
+ if(id==IFS_FS_GROUP_VOLUME)return &volume.header;
+ if(id==IFS_FS_GROUP_METADATA)return &meta.header;
+ return NULL;}
 static const IfsFsModuleApiV2 api={.abi_version=2,.structure_bytes=sizeof(api),.format_id="qnx6",
     .runtime_profiles = IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE,
- .group_mask=IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA),.query_group=group};
+ .group_mask=IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA),.query_group=group};
 __attribute__((visibility("default")))const IfsFsModuleApiV2 *infiltrator_filesystem_api_v2(void){return &api;}

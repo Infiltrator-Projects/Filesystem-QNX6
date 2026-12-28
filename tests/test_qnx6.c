@@ -73,6 +73,8 @@ int main(int argc,char **argv)
     const IfsFsModuleApiV2 *api=entry();assert(ifs_fs_api_v2_valid(api,"qnx6"));
     const IfsFsCoreOpsV2 *core=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
     const IfsFsMetadataOpsV2 *meta=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
+    const IfsFsDefragOpsV2 *d=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
+    assert(d&&d->map);
     assert(core&&meta&&meta->readlink&&!core->write);
     for(unsigned variant=1;variant<=3;++variant)for(unsigned boot=0;boot<=1;++boot){
         if(variant==3&&boot)continue;
@@ -92,6 +94,17 @@ int main(int argc,char **argv)
             assert(core->directory_entry(v,"/",4,&e)==IFS_FS_END);
             assert(core->stat(v,"/short.bin",&e)==0&&e.size_bytes==700);
             unsigned char buf[700];assert(core->read(v,"/short.bin",0,buf,700)==0&&!memcmp(buf,blk(10),512)&&!memcmp(buf+512,blk(20),188));
+            IfsFsExtentV2 page[2];uint32_t used=99;
+            assert(!d->map(v,"/short.bin",0,page,1,&used)&&used==1);
+            assert(page[0].logical_offset==0&&page[0].physical_offset==base+10*B&&page[0].length==B);
+            assert(!d->map(v,"/short.bin",1,page,1,&used)&&used==1);
+            assert(page[0].logical_offset==B&&page[0].physical_offset==base+20*B&&page[0].length==188);
+            assert(d->map(v,"/short.bin",2,page,1,&used)==IFS_FS_END&&!used);
+            p32(blk(3)+4,11);
+            assert(!d->map(v,"/short.bin",0,page,2,&used)&&used==1&&page[0].length==700);
+            p32(blk(3)+4,N);
+            assert(d->map(v,"/short.bin",0,page,2,&used)==IFS_FS_CORRUPT&&!used);
+            p32(blk(3)+4,20);
             snprintf(path,sizeof path,"/%s",longname);
             assert(core->read(v,path,0,buf,1)==0&&buf[0]=='X');
             assert(core->read(v,"/dir/child",0,buf,3)==0&&!memcmp(buf,"yes",3));
