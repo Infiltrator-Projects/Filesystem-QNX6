@@ -25,7 +25,7 @@ static int load_edit(Volume *v,Edit **out)
     bind_view(v,m,e->disks.prior+map_bytes(v));
     copy(m->bits,e->disks.live.bits,buffers(v));
     m->bank^=1;
-    e->avoid=NULL;e->low=reserved(m);e->high=m->blocks;
+    e->avoid=NULL;e->low=reserved(v,m);e->high=m->blocks;
     *out=e;return IFS_FS_OK;
 }
 static int writable(Volume *v)
@@ -61,7 +61,7 @@ static void retire(View *m,unsigned b){mark(m->bits,b,0);++m->free;}
 static int commit(Volume *v,Edit *e)
 {
     View *m=&e->next;
-    put32(m->sb+20,time_now(v));
+    put32(v,m->sb+20,time_now(v));
     int rc=publish(v,m,v->serial+1);
     if(rc){v->dirty=1;return rc;}
     ++v->serial;v->free_blocks=m->free;
@@ -92,18 +92,18 @@ static int save_names(Volume *v,Edit *e)
         if(!name->page){
             unsigned b;
             int rc=take(e,1,&b);if(rc)return rc;
-            uint8_t page[B];zero(page,B);copy(page,name->text,sizeof(name->text));
-            rc=write_page(v,position(b),page,B);if(rc)return rc;
+            uint8_t page[MAX_BLOCK];zero(page,v->block);copy(page,name->text,sizeof(name->text));
+            rc=write_page(v,position(v,b),page,v->block);if(rc)return rc;
             name->page=b;changed=1;
         }
-        put32(d+8,count);
+        put32(v,d+8,count);
         e->leaf[count++]=name->page;
     }
     if(!changed)return 0;
     uint8_t node[INODE],*root=m->sb+232;
     zero(node,INODE);copy(node,root,8);copy(node+36,root+8,64);
     node[100]=root[72];
-    int rc=save_tree(v,e,node,(uint64_t)count*B);if(rc)return rc;
+    int rc=save_tree(v,e,node,(uint64_t)count*v->block);if(rc)return rc;
     copy(root,node,8);copy(root+8,node+36,64);root[72]=node[100];
     return 0;
 }
@@ -113,19 +113,19 @@ static int update_dir(Volume *v,Edit *e)
     int names_rc=save_names(v,e);if(names_rc)return names_rc;
     size_t end=(size_t)m->items+1;
     while(end>2&&!m->dir[(end-1)*DIRENT+4])--end;
-    unsigned old=pages(u64(m->nodes,0)),count=pages(end*DIRENT);
+    unsigned old=pages(v,u64(m->nodes,v->be)),count=pages(v,end*DIRENT);
     if(count>v->blocks)return IFS_FS_NO_SPACE;
     int rc=leaves(v,m->nodes,e->leaf);if(rc)return rc;
     for(unsigned i=count;i<old;i++)retire(m,e->leaf[i]);
     for(unsigned i=0;i<count;i++){
-        size_t at=(size_t)i*B;
-        if(i<old&&same(m->dir+at,e->disks.live.dir+at,B))continue;
+        size_t at=(size_t)i*v->block;
+        if(i<old&&same(m->dir+at,e->disks.live.dir+at,v->block))continue;
         unsigned b;rc=take(e,1,&b);if(rc)return rc;
         if(i<old)retire(m,e->leaf[i]);
         e->leaf[i]=b;
-        rc=write_page(v,position(b),m->dir+at,B);if(rc)return rc;
+        rc=write_page(v,position(v,b),m->dir+at,v->block);if(rc)return rc;
     }
-    put32(m->nodes+20,time_now(v));put32(m->nodes+28,time_now(v));
+    put32(v,m->nodes+20,time_now(v));put32(v,m->nodes+28,time_now(v));
     rc=save_tree(v,e,m->nodes,end*DIRENT);
     return rc?rc:commit(v,e);
 }
@@ -138,9 +138,9 @@ static int directory_change(void *p,const char *from,const char *to,uint32_t typ
     if(rc)return rc;
     Edit *e;rc=load_edit(v,&e);if(rc)return rc;
     View *m=&e->next;
-    int64_t old=from?find_name(m,from+1,a):0;
+    int64_t old=from?find_name(v,m,from+1,a):0;
     if(old<0)rc=IFS_FS_NOT_FOUND;
-    else if(find_name(m,to+1,n)>0)rc=IFS_FS_EXISTS;
+    else if(find_name(v,m,to+1,n)>0)rc=IFS_FS_EXISTS;
     else if(!from&&m->files==m->items-1)rc=IFS_FS_NO_SPACE;
     else{
         unsigned i=from?(unsigned)old:1;
@@ -150,15 +150,15 @@ static int directory_change(void *p,const char *from,const char *to,uint32_t typ
             ++m->files;
         }
         uint8_t *inode=m->nodes+((size_t)i)*INODE;
-        if(!from)inode_record(inode,0,time_now(v));
-        else put32(inode+28,time_now(v));
+        if(!from)inode_record(v,inode,0,time_now(v));
+        else put32(v,inode+28,time_now(v));
         uint8_t *d=m->dir+((size_t)i+1)*DIRENT;
-        if(n<=SHORT_NAME)name_record(d,i+1,to+1,n);
+        if(n<=SHORT_NAME)name_record(v,d,i+1,to+1,n);
         else{
             LongName *name=m->names+i;
-            zero(name,sizeof(*name));put16(name->text,n);copy(name->text+2,to+1,n);
-            zero(d,DIRENT);put32(d,i+1);d[4]=255;
-            put32(d+12,long_checksum(to+1,n));
+            zero(name,sizeof(*name));put16(v,name->text,n);copy(name->text+2,to+1,n);
+            zero(d,DIRENT);put32(v,d,i+1);d[4]=255;
+            put32(v,d+12,long_checksum(to+1,n));
         }
         rc=update_dir(v,e);
     }
@@ -170,13 +170,13 @@ static int visit(const Volume *v,const uint8_t *ptr,unsigned slots,unsigned leve
                  unsigned *left,uint32_t **out,View *retiring)
 {
     for(unsigned j=0;j<slots&&*left;j++){
-        unsigned b=u32(ptr+4*j,0);
+        unsigned b=u32(ptr+4*j,v->be);
         if(b>=v->blocks)return IFS_FS_CORRUPT;
         if(level){
             if(cancel(v))return IFS_FS_BUSY;
-            uint8_t page[B];
-            int rc=rd(v,position(b),page,B);if(rc)return rc;
-            rc=visit(v,page,FAN,level-1,left,out,retiring);if(rc)return rc;
+            uint8_t page[MAX_BLOCK];
+            int rc=rd(v,position(v,b),page,v->block);if(rc)return rc;
+            rc=visit(v,page,(v->block/4u),level-1,left,out,retiring);if(rc)return rc;
             if(retiring)retire(retiring,b);
         }else{
             if(out)*(*out)++=b;
@@ -187,8 +187,8 @@ static int visit(const Volume *v,const uint8_t *ptr,unsigned slots,unsigned leve
 }
 static int leaves(const Volume *v,const uint8_t *node,uint32_t *out)
 {
-    unsigned left=pages(u64(node,0));
-    if(left>v->blocks||node[100]!=depth_for(left))return IFS_FS_CORRUPT;
+    unsigned left=pages(v,u64(node,v->be));
+    if(left>v->blocks||node[100]!=depth_for(v,left))return IFS_FS_CORRUPT;
     int rc=visit(v,node+36,PTRS,node[100],&left,&out,NULL);
     return rc?rc:left?IFS_FS_CORRUPT:0;
 }
@@ -200,25 +200,25 @@ static int store_branch(Volume *v,Edit *e,uint8_t *ptr,unsigned slots,unsigned l
         if(*cursor<count){
             if(!level)b=e->leaf[(*cursor)++];
             else{
-                uint8_t page[B];
-                int rc=store_branch(v,e,page,FAN,level-1,count,cursor);if(rc)return rc;
+                uint8_t page[MAX_BLOCK];
+                int rc=store_branch(v,e,page,(v->block/4u),level-1,count,cursor);if(rc)return rc;
                 rc=take(e,1,&b);if(rc)return rc;
-                rc=write_page(v,position(b),page,B);if(rc)return rc;
+                rc=write_page(v,position(v,b),page,v->block);if(rc)return rc;
             }
         }
-        put32(ptr+4*j,b);
+        put32(v,ptr+4*j,b);
     }
     return 0;
 }
 static int save_tree(Volume *v,Edit *e,uint8_t *node,uint64_t size)
 {
-    unsigned count=pages(size),old=pages(u64(node,0)),cursor=0;
-    if(count>v->blocks||node[100]!=depth_for(old))return IFS_FS_CORRUPT;
+    unsigned count=pages(v,size),old=pages(v,u64(node,v->be)),cursor=0;
+    if(count>v->blocks||node[100]!=depth_for(v,old))return IFS_FS_CORRUPT;
     if(old>PTRS){
         int rc=visit(v,node+36,PTRS,node[100],&old,NULL,&e->next);
         if(rc||old)return rc?rc:IFS_FS_CORRUPT;
     }
-    put64(node,size);node[100]=(uint8_t)depth_for(count);
+    put64(v,node,size);node[100]=(uint8_t)depth_for(v,count);
     int rc=store_branch(v,e,node+36,PTRS,node[100],count,&cursor);
     return rc?rc:cursor!=count?IFS_FS_NO_SPACE:0;
 }
@@ -229,21 +229,21 @@ static int replace_data(Volume *v,Edit *e,unsigned index,uint64_t at,
 {
     View *m=&e->next;
     uint8_t *node=m->nodes+((size_t)index)*INODE;
-    uint64_t old=u64(node,0),end=at+bytes,size=old>end?old:end;
-    if(size>(uint64_t)v->blocks*B)return IFS_FS_NO_SPACE;
+    uint64_t old=u64(node,v->be),end=at+bytes,size=old>end?old:end;
+    if(size>(uint64_t)v->blocks*v->block)return IFS_FS_NO_SPACE;
     int rc=leaves(v,node,e->leaf);if(rc)return rc;
-    unsigned count=pages(size);
-    uint8_t block[B];
+    unsigned count=pages(v,size);
+    uint8_t block[MAX_BLOCK];
     for(unsigned i=0;i<count;i++){
-        uint64_t a=(uint64_t)i*B,z=a+B;
+        uint64_t a=(uint64_t)i*v->block,z=a+v->block;
         if(!dest&&z<=old&&(z<=at||a>=end))continue;
         if(!dest&&size==old&&(z<=at||a>=end))continue;
         if(a<old){
             unsigned prior=e->leaf[i];
-            rc=rd(v,position(prior),block,B);if(rc)return rc;
+            rc=rd(v,position(v,prior),block,v->block);if(rc)return rc;
             if(old<z)zero(block+(old-a),(size_t)(z-old));
             retire(m,prior);
-        }else zero(block,B);
+        }else zero(block,v->block);
         if(bytes&&a<end&&z>at){
             uint64_t begin=a>at?a:at,stop=z<end?z:end;
             copy(block+(begin-a),src+(begin-at),(size_t)(stop-begin));
@@ -253,10 +253,10 @@ static int replace_data(Volume *v,Edit *e,unsigned index,uint64_t at,
             b=dest+i;if(!free_to_use(e,b))return IFS_FS_BUSY;
             mark(m->bits,b,1);--m->free;
         }else{rc=take(e,0,&b);if(rc)return rc;}
-        rc=write_page(v,position(b),block,B);if(rc)return rc;
+        rc=write_page(v,position(v,b),block,v->block);if(rc)return rc;
         e->leaf[i]=b;
     }
-    if(!dest){put32(node+20,time_now(v));put32(node+28,time_now(v));}
+    if(!dest){put32(v,node+20,time_now(v));put32(v,node+28,time_now(v));}
     rc=save_tree(v,e,node,size);
     return rc?rc:commit(v,e);
 }
@@ -266,7 +266,7 @@ static int write_impl(void *p,const char *path,uint64_t at,const void *src,uint3
     if((n&&!src)||at>v->host.volume_bytes||n>v->host.volume_bytes-at)return IFS_FS_INVALID;
     unsigned len;rc=path_name(path,&len);if(rc)return rc;
     Edit *e;rc=load_edit(v,&e);if(rc)return rc;
-    int64_t i=find_name(&e->next,path+1,len);
+    int64_t i=find_name(v,&e->next,path+1,len);
     if(i<0)rc=IFS_FS_NOT_FOUND;
     else if(n)rc=replace_data(v,e,(unsigned)i,at,src,n,0);
     drop(v,e);return rc;
@@ -274,26 +274,26 @@ static int write_impl(void *p,const char *path,uint64_t at,const void *src,uint3
 static int resize_impl(void *p,const char *path,uint64_t length,int remove)
 {
     Volume *v=mounted(p);int rc=writable(v);if(rc)return rc;
-    if(length>(uint64_t)v->blocks*B)return IFS_FS_NO_SPACE;
+    if(length>(uint64_t)v->blocks*v->block)return IFS_FS_NO_SPACE;
     unsigned n;rc=path_name(path,&n);if(rc)return rc;
     Edit *e;rc=load_edit(v,&e);if(rc)return rc;
     View *m=&e->next;
-    int64_t index=find_name(m,path+1,n);
+    int64_t index=find_name(v,m,path+1,n);
     if(index<0){drop(v,e);return IFS_FS_NOT_FOUND;}
     uint8_t *node=m->nodes+(size_t)index*INODE;
-    uint64_t size=u64(node,0);
+    uint64_t size=u64(node,v->be);
     if(length>size)rc=replace_data(v,e,(unsigned)index,length,NULL,0,0);
     else if(remove||length<size){
         rc=leaves(v,node,e->leaf);
         if(!rc){
-            for(unsigned j=pages(length);j<pages(size);j++)retire(m,e->leaf[j]);
+            for(unsigned j=pages(v,length);j<pages(v,size);j++)retire(m,e->leaf[j]);
             rc=save_tree(v,e,node,length);
         }
         if(!rc&&remove){
             zero(node,INODE);zero(m->dir+(index+1)*DIRENT,DIRENT);--m->files;
             rc=update_dir(v,e);
         }else if(!rc){
-            put32(node+20,time_now(v));put32(node+28,time_now(v));rc=commit(v,e);
+            put32(v,node+20,time_now(v));put32(v,node+28,time_now(v));rc=commit(v,e);
         }
     }
     drop(v,e);return rc;

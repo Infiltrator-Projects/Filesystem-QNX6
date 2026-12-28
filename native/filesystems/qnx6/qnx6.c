@@ -369,7 +369,7 @@ static int space_impl(void *handle,uint64_t cursor,IfsFsAllocationRangeV2 *out,
     Volume *v=mounted(handle);if(!v)return IFS_FS_INVALID;
     Pair *p=alloc(v,pair_bytes(v));if(!p)return IFS_FS_NO_MEMORY;
     int rc=read_pair(v,p);
-    if(!rc)rc=ifs_fs_block_map_page_v2(&v->host,FIRST,p->live.blocks,B,&p->live,
+    if(!rc)rc=ifs_fs_block_map_page_v2(&v->host,FIRST,p->live.blocks,v->block,&p->live,
                                         state_of,cursor,out,capacity,written);
     drop(v,p);return rc;
 }

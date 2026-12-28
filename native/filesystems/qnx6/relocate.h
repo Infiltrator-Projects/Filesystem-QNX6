@@ -17,10 +17,10 @@ static int plan_one(Volume *v,Edit *e,Plan *p,unsigned i,unsigned policy)
 {
     View *m=&e->next;
     const uint8_t *node=m->nodes+(size_t)i*INODE;
-    uint64_t size=u64(node,0);
+    uint64_t size=u64(node,v->be);
     if(!size)return IFS_FS_OK;
     int rc=leaves(v,node,e->leaf);if(rc)return rc;
-    unsigned n=pages(size),gap=policy?n/10+(n%10!=0):0;
+    unsigned n=pages(v,size),gap=policy?n/10+(n%10!=0):0;
     if(gap>m->blocks-n)return IFS_FS_NO_SPACE;
     unsigned start=e->leaf[0];
     int move=n+gap>m->blocks-start;
@@ -28,7 +28,7 @@ static int plan_one(Volume *v,Edit *e,Plan *p,unsigned i,unsigned policy)
     for(unsigned j=0;!move&&j<gap;j++)if(!free_to_use(e,start+n+j))move=1;
     if(move){
         start=0;
-        for(unsigned b=reserved(m),run=0;b<m->blocks;b++){
+        for(unsigned b=reserved(v,m),run=0;b<m->blocks;b++){
             if(!(b%1024)&&cancel(v))return IFS_FS_BUSY;
             if(!free_to_use(e,b))run=0;
             else if(++run==n+gap){start=b+1-run;break;}
@@ -58,7 +58,7 @@ static int plan_impl(void *handle,const char *path,uint32_t policy,void **out)
     if(path[1]){
         unsigned n;rc=path_name(path,&n);
         if(!rc){
-            int64_t i=find_name(&e->next,path+1,n);
+            int64_t i=find_name(v,&e->next,path+1,n);
             rc=i<0?IFS_FS_NOT_FOUND:plan_one(v,e,p,(unsigned)i,policy);
         }
     }else for(unsigned i=1;!rc&&i<v->inodes;i++)rc=plan_one(v,e,p,i,policy);
@@ -76,7 +76,7 @@ static int run_plan(void *handle,void *token,uint64_t *moved)
         Move x=p->items[j];Edit *e=NULL;
         int rc=load_edit(v,&e);if(rc)return rc;
         uint8_t *node=e->next.nodes+(size_t)x.file*INODE;
-        if(x.file>=v->inodes||u64(node,0)!=x.size)rc=IFS_FS_BUSY;
+        if(x.file>=v->inodes||u64(node,v->be)!=x.size)rc=IFS_FS_BUSY;
         if(!rc&&moved&&j==p->done&&x.move){
             e->avoid=p->avoid;
             rc=replace_data(v,e,x.file,0,NULL,0,x.start);
