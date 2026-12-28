@@ -17,7 +17,7 @@
 
 ## 1. Purpose and format scope
 
-QNX 6 Power-Safe filesystem, distinct from QNX4. This repository is the designated independent implementation home for InfiltratorOS. **Independent native read-only Common V2 development provider; the ordinary Power-Safe little-/big-endian layouts and Audi MMI layout are modes of this single provider.**
+The driver reads standard little-endian, big-endian and Audi MMI Power-Safe volumes. Its offline writer supports the standard little-endian profile described below. QNX4 has its own provider.
 
 ## 2. On-disk architecture and invariants
 
@@ -25,19 +25,19 @@ Superblock selection, byte order, snapshot consistency, inode trees, block mappi
 
 ## 3. Common V2 implementation and capabilities
 
-The native engine in [qnx6.c](native/filesystems/qnx6/qnx6.c) selects matching CRC-verified superblock pairs by committed serial and validates native inode and long-name trees. Its descriptor exports CORE probe, mount/unmount, stat, list and read; VOLUME query; and METADATA mode and readlink. It advertises hosted and freestanding profiles, using bounded partition-relative host I/O. There is no write, format, allocation-map, repair or defragmentation callback. Consumers must negotiate actual operation masks.
+The [native engine](native/filesystems/qnx6/qnx6.c) verifies the CRC of each superblock, selects the higher serial and follows the native inode and long-name trees. Common V2 exposes file reads, file extents, metadata, volume information and readlink. On the supported update profile it also exposes formatting, creation, writing, renaming, truncation, removal, allocation maps, checking, secondary-tree repair and relocation.
 
 ## 4. Integrity, mutation, allocation and recovery
 
-Mutation, formatting, check/repair and DEFRAG map/plan/execute/verify/recover require format-specific allocation and ordering invariants, exclusive writable host access and demonstrated interruption recovery. Until qualified, reject them before writing. Preserve native disk semantics and do not add a kernel or FUSE fallback as an alternative filesystem authority.
+The offline writer needs exclusive, durable access. It handles 16 MiB through 2 GiB in 4 KiB blocks, up to 31 root files, 27-byte names and 64 MiB per file. It refuses unfamiliar layouts. See [the migration record](MIGRATION_STATUS.md) for recovery behaviour and limitations.
 
 ## 5. Build, installation and release
 
-With the CI-pinned Common headers available, `make carrier` produces the hosted carrier with embedded freestanding ELF, and `make check` exercises both profiles. The intended installation is `/System/Filesystems/QNX6.so` and `/System/Resources/Documentation/Filesystem-QNX6.pdf`. The release policy is a portable amd64 DEB and CPU-native source-first RUN plus GitHub's automatic source archive. The presence of development build targets is not proof of a published runtime package.
+With the pinned Libraries checkout available, `make check` builds and tests one freestanding `QNX6.so` for all three host profiles. The package installs the driver in `/System/Filesystems` and the reference PDF in `/System/Resources/Documentation`.
 
 ## 6. Qualification and limitations
 
-Hosted and firmware reader and sanitizer qualification was recorded in [run 45947389041](https://github.com/Infiltrator-Projects/Filesystem-QNX6/actions/runs/45947389041), using byte-authored fixtures, not independent historical media. Real-media exchange, physical BOOT, bitmap ownership reconciliation, sparse semantics, writable transactions and production release qualification remain outstanding; see the migration record.
+The [original reader checks](https://github.com/Infiltrator-Projects/Filesystem-QNX6/actions/runs/45947389041) and the [offline tests](tests/test_offline.c) use disposable media. CI also runs Defragmenter against the extracted DEB. Original QNX interchange, torn sectors and physical boot remain unverified.
 
 ## 7. Technical references and provenance
 

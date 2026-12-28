@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 jobs:
-  read-only:
+  native-qnx6:
     runs-on: [self-hosted, Linux, X64, linux-native]
     steps:
       - uses: actions/checkout@v4
@@ -23,8 +23,63 @@ jobs:
           make clean
           make CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" check
 
+  media:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Infiltrator-Projects/Libraries
+          ref: e6af95cbee46f84bbd8a4d84dbc6b1afcf64382c
+          path: Libraries
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Infiltrator-Projects/Defragmenter
+          ref: 8c258ea4aa5eb0961a244509be7c7c6a00f64570
+          submodules: recursive
+          path: consumer
+          persist-credentials: false
+      - name: Exercise the extracted package with the actual Defragmenter media worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh scripts/build-release.sh portable dist
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          dpkg-deb -x "dist/infiltrator-filesystem-qnx6_$(cat VERSION)_amd64.deb" "$work"
+          export IFS_TEST_MODULE_PARENT="$work/System"
+          module="$IFS_TEST_MODULE_PARENT/Filesystems/QNX6.so"
+          cmp build/QNX6.so "$module"
+          bash tests/check-single-driver.sh "$module"
+          sha256sum "$module"
+          cd consumer/defragger
+          common=$PWD/shared/infiltratr-common
+          sed "s/@DEFRAGMENTER_PACKAGE_VERSION@/$(cat VERSION)/" src/core/version.h.in > "$work/version.h"
+          # The consumer's testing switch selects a private module directory.
+          # All corpus, mutation and interruption code is the upstream worker.
+          cc -O2 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -DIFS_MODULE_TESTING \
+            -Itest_media -Inative -Isrc/core -I"$work" -I"$common/include" \
+            -ffunction-sections -fdata-sections -Wl,--gc-sections \
+            tests/test_test_media_raw.c tests/test_media_catalogue_fixture.c \
+            test_media/test_media_{raw,core,common_v2,reserved}.c \
+            native/filesystem_module_host.c src/core/ld_*.c \
+            "$common"/src/{arithmetic,core,token,posix,posix_io,posix_path,filesystem_module_loader,format,escape,posix_numeric}.c \
+            -o "$work/media" -lpthread -lcrypto -ldl -lm
+          for op in preflight preflight-corpus; do "$work/media" "$op" qnx6; done
+          for op in qualify-create verify verify-corruption qualify-defrag; do
+            "$work/media" "$op" qnx6 "$work/corpus.img"
+          done
+          "$work/media" qualify-create qnx6 "$work/growth.img"
+          "$work/media" qualify-growth qnx6 "$work/growth.img"
+          "$work/media" preflight-mutations qnx6
+          "$work/media" qualify-recovery qnx6
+
   publish:
-    needs: read-only
+    needs: [native-qnx6, media]
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Linux, X64, linux-native]
     permissions:
@@ -105,4 +160,4 @@ jobs:
           test ! -e "$package_root/$pdf"
           test ! -e "$package_root/$so"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-          gh release create "v$version" --target "$GITHUB_SHA" --title "QNX6 v$version" --notes "Read-only Common V2 provider and reference PDF; exact-revision development and native build tests passed. Physical boot and unadvertised operations are not qualified." "dist/$deb" "$run"
+          gh release create "v$version" --target "$GITHUB_SHA" --title "QNX6 v$version" --notes "Single Common V2 driver with a bounded little-endian offline writer, allocation checks, relocation and secondary-tree recovery. Other layouts remain read-only. See MIGRATION_STATUS.md for limits and unverified QNX interoperability." "dist/$deb" "$run"
