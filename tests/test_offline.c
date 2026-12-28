@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #define _FILE_OFFSET_BITS 64
 #include <infiltratr/filesystem_module_v2.h>
+#include <infiltratr/filesystem_format_choices_v2.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -233,8 +234,23 @@ int main(int argc,char **argv)
         {1,4096,0},{2,4096,1},{4,512,0},{5,512,1},
         {6,1024,0},{7,1024,1},{8,2048,0},{9,2048,1}
     };
-    for(unsigned i=0;i<sizeof(selectors)/sizeof(selectors[0]);i++)
-        CHECK(!geometry_case(api,h,selectors[i][0],selectors[i][1],selectors[i][2]));
+    const IfsFsFormatChoicesOpsV2 *choices=ifs_fs_format_choices_v2(api);
+    IfsFsFormatChoiceV2 choice={0};
+    CHECK(choices&&choices->get_choice(0,NULL)==IFS_FS_INVALID);
+    CHECK(choices->get_choice(0,&choice)==IFS_FS_INVALID);
+    choice.structure_bytes=sizeof choice;
+    for(unsigned i=0;i<sizeof(selectors)/sizeof(selectors[0]);i++){
+        CHECK(choices->get_choice(i,&choice)==IFS_FS_OK);
+        CHECK(ifs_fs_format_choice_v2_valid(&choice));
+        const IfsFsFormatProfileV2 *p=&choice.profile;
+        CHECK(p->format_variant==selectors[i][0]&&p->exact_block_bytes==selectors[i][1]);
+        CHECK(p->probe_variant==1+selectors[i][2]&&choice.alternate_probe_variant==p->probe_variant);
+        CHECK(!(p->minimum_bytes%4096)&&!(p->maximum_bytes%4096));
+        CHECK((p->maximum_bytes-16384u)/p->exact_block_bytes<=UINT32_MAX);
+        CHECK(!geometry_case(api,h,p->format_variant,selectors[i][1],selectors[i][2]));
+    }
+    CHECK(choices->get_choice(8,&choice)==IFS_FS_END);
+    CHECK(choices->get_choice(UINT32_MAX,&choice)==IFS_FS_END);
     static unsigned char expected[8388609],got[8388609];
     for(unsigned j=0;j<sizeof(expected);j++)expected[j]=(unsigned char)(j*7+(j>>12)+5);
     void *mount=NULL,*other=NULL;

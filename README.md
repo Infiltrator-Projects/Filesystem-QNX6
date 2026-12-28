@@ -51,3 +51,12 @@ The [original reader checks](https://github.com/Infiltrator-Projects/Filesystem-
 - [Common ABI](https://github.com/Infiltrator-Projects/Libraries)
 
 Preserve inherited notices and licences on source extraction; new project-authored code uses GPL-3.0-or-later. The [technical reference](docs/QNX6-TECHNICAL-REFERENCE.md) expands original-format research. Production installation and release evidence must be checked separately. Central code or test results are not evidence of an independent provider.
+
+## Common V2 formatting
+
+The eight choices pair little-endian and big-endian Power-Safe layouts
+at 4096, 512, 1024 and 2048 bytes per block, in that order. The default
+remains little-endian with 4096-byte blocks. Select a block size at least
+as large as the logical sector. The driver rejects incompatible geometry
+before writing. Probing returns the byte order. Mounting reports the
+allocation block size.

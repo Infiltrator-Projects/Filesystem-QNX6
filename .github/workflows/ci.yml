@@ -14,11 +14,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Infiltrator-Projects/Libraries
-          ref: e6af95cbee46f84bbd8a4d84dbc6b1afcf64382c
+          ref: 75a99474380a886ca7e8e29205d7e46ebd9f01d0
           path: Libraries
           persist-credentials: false
       - run: |
-          test "$(git hash-object Libraries/include/infiltratr/filesystem_module_v2.h)" = 90730b68a53ecf6a6e304c789501f29c17c728c7
+          test "$(git hash-object Libraries/include/infiltratr/filesystem_module_v2.h)" = 2ef886bebb4e4e62290b1285fab630d4ec695f99
           make check
           make clean
           make CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" check
@@ -33,7 +33,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Infiltrator-Projects/Libraries
-          ref: e6af95cbee46f84bbd8a4d84dbc6b1afcf64382c
+          ref: 75a99474380a886ca7e8e29205d7e46ebd9f01d0
           path: Libraries
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -89,7 +89,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Infiltrator-Projects/Libraries
-          ref: e6af95cbee46f84bbd8a4d84dbc6b1afcf64382c
+          ref: 75a99474380a886ca7e8e29205d7e46ebd9f01d0
           path: Libraries
           persist-credentials: false
       - name: Locate GitHub CLI or extract the distribution package for this job
@@ -160,4 +160,4 @@ jobs:
           test ! -e "$package_root/$pdf"
           test ! -e "$package_root/$so"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-          gh release create "v$version" --target "$GITHUB_SHA" --title "QNX6 v$version" --notes "Single Common V2 driver with a bounded little-endian offline writer, allocation checks, relocation and secondary-tree recovery. Other layouts remain read-only. See MIGRATION_STATUS.md for limits and unverified QNX interoperability." "dist/$deb" "$run"
+          gh release create "v$version" --target "$GITHUB_SHA" --title "QNX6 v$version" --notes "Eight native Power-Safe choices cover little- and big-endian offline volumes with 512, 1024, 2048 and 4096 byte blocks. Includes allocation checks, relocation and secondary-tree recovery. Other layouts remain read-only. See MIGRATION_STATUS.md for limits and unverified QNX interoperability." "dist/$deb" "$run"

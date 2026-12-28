@@ -5,6 +5,7 @@
  * All storage and allocation use the canonical Common V2 runtime.
  */
 #include <infiltratr/filesystem_module_v2.h>
+#include <infiltratr/filesystem_format_choices_v2.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdatomic.h>
@@ -414,7 +415,7 @@ static const IfsFsVolumeOpsV2 volume={.header={2,sizeof(volume),IFS_FS_GROUP_VOL
 static const IfsFsMetadataOpsV2 meta={.header={2,sizeof(meta),IFS_FS_GROUP_METADATA,0,IFS_FS_META_GET_MODE|IFS_FS_META_READLINK},.get=metadata,.readlink=readlink_path};
 static const IfsFsGroupHeaderV2 *group(uint32_t id,uint32_t lo,uint32_t hi)
 {if(lo>2||hi<2)return NULL;if(id==IFS_FS_GROUP_ALLOCATION)return &allocation_ops.header;
- if(id==IFS_FS_GROUP_FORMAT_PROFILE)return &format_ops.header;
+ if(id==IFS_FS_GROUP_FORMAT_PROFILE)return &format_ops.base.header;
  if(id==IFS_FS_GROUP_DEFRAG)return &defrag_ops.header;
  if(id==IFS_FS_GROUP_CORE)return &core.header;
  if(id==IFS_FS_GROUP_VOLUME)return &volume.header;

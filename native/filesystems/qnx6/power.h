@@ -415,6 +415,45 @@ static int profile(IfsFsFormatProfileV2 *p)
         .minimum_bytes=MIN_BYTES,.recommended_bytes=128u<<20,.maximum_bytes=MAX_BYTES};
     return IFS_FS_OK;
 }
-static const IfsFsFormatProfileOpsV2 format_ops={
-    .header={2,sizeof(format_ops),IFS_FS_GROUP_FORMAT_PROFILE,0,IFS_FS_FORMAT_PROFILE_DEFAULT},
-    .get_default=profile};
+static int format_choice(uint32_t index,IfsFsFormatChoiceV2 *out)
+{
+    static const char names[][80]={
+        "Power-Safe little-endian, 4096-byte blocks",
+        "Power-Safe big-endian, 4096-byte blocks",
+        "Power-Safe little-endian, 512-byte blocks",
+        "Power-Safe big-endian, 512-byte blocks",
+        "Power-Safe little-endian, 1024-byte blocks",
+        "Power-Safe big-endian, 1024-byte blocks",
+        "Power-Safe little-endian, 2048-byte blocks",
+        "Power-Safe big-endian, 2048-byte blocks"
+    };
+    if(!out||out->structure_bytes<sizeof(*out))return IFS_FS_INVALID;
+    if(index>=sizeof(names)/sizeof(names[0]))return IFS_FS_END;
+    *out=(IfsFsFormatChoiceV2){.structure_bytes=sizeof(*out),
+                               .profile={.structure_bytes=sizeof(out->profile)}};
+    IfsFsFormatProfileV2 *p=&out->profile;
+    int rc=profile(p);
+    if(rc)return rc;
+    /* 3 is reserved. The probe reports byte order, not block size. */
+    static const uint32_t variants[]={1,2,4,5,6,7,8,9};
+    static const uint32_t blocks[]={4096,512,1024,2048};
+    uint32_t block=blocks[index/2];
+    p->format_variant=variants[index];
+    p->probe_variant=1u+(index&1u);
+    p->exact_block_bytes=block;
+    /* geometry() uses complete superblock areas. Keep the advertised
+     * minimum and maximum representable on a whole-area volume. */
+    p->minimum_bytes=OVERHEAD+((5u*block+AREA-1u)/AREA)*AREA;
+    p->maximum_bytes=OVERHEAD+((uint64_t)UINT32_MAX*block/AREA)*AREA;
+    out->alternate_probe_variant=p->probe_variant;
+    copy(out->name,names[index],sizeof(out->name));
+    return IFS_FS_OK;
+}
+static const IfsFsFormatChoicesOpsV2 format_ops={
+    .base={
+        .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsFormatChoicesOpsV2),
+                 IFS_FS_GROUP_FORMAT_PROFILE,0,IFS_FS_FORMAT_PROFILE_DEFAULT},
+        .get_default=profile
+    },
+    .get_choice=format_choice
+};
