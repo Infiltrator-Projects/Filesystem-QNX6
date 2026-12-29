@@ -4,7 +4,7 @@
  * format implementation by Kai Bankett; Filesystems/native/filesystems/qnx6.
  * All storage and allocation use the canonical Common V2 runtime.
  */
-#include <infiltratr/filesystem_partition_provider_v2.h>
+#include "filesystem_partition_provider_v2.h"
 #include <infiltratr/filesystem_module_v2.h>
 #include <infiltratr/filesystem_format_choices_v2.h>
 #include <stdint.h>
