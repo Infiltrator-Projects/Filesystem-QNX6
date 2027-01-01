@@ -54,7 +54,7 @@ The offline writer needs exclusive, durable access. It formats 4 KiB blocks with
 
 ## 5. Build, installation and release
 
-With the pinned Libraries checkout available, `make check` builds and tests one freestanding `QNX6.so` for all three host profiles. The package installs the driver in `/System/Filesystems` and the reference PDF in `/System/Resources/Documentation`.
+With the pinned Libraries checkout available, `make check` builds and tests one freestanding `QNX6.so` for all three host profiles. The package installs the driver in `/System/Libraries/Filesystems` and the reference PDF in `/System/Resources/Manuals/Filesystems`.
 
 ## 6. Qualification and limitations
 

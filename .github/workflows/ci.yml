@@ -52,7 +52,7 @@ jobs:
           work=$(mktemp -d)
           trap 'rm -rf "$work"' EXIT
           dpkg-deb -x "dist/filesystem-qnx6_$(cat VERSION)_amd64.deb" "$work"
-          export IFS_TEST_MODULE_PARENT="$work/System"
+          export IFS_TEST_MODULE_PARENT="$work/System/Libraries"
           module="$IFS_TEST_MODULE_PARENT/Filesystems/QNX6.so"
           cmp build/QNX6.so "$module"
           bash tests/check-single-driver.sh "$module"
@@ -134,8 +134,8 @@ jobs:
           chmod +x "$run"
           "$run" --profile aggressive --system-package-mode --build-only --output "$work/native"
           deb="filesystem-qnx6_${version}_amd64.deb"
-          pdf="System/Resources/Documentation/Filesystem-QNX6.pdf"
-          so="System/Filesystems/QNX6.so"
+          pdf="System/Resources/Manuals/Filesystems/QNX6.pdf"
+          so="System/Libraries/Filesystems/QNX6.so"
           for package in "dist/$deb" "$work/native/$deb"; do
             test "$(dpkg-deb -f "$package" Package)" = 'filesystem-qnx6'
             test "$(dpkg-deb -f "$package" Version)" = "$version"
