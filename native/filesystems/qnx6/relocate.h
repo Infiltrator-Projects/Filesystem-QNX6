@@ -47,7 +47,11 @@ static int plan_impl(void *handle,const char *path,uint32_t policy,void **out)
     if(!out)return IFS_FS_INVALID;
     *out=NULL;
     if(!path||path[0]!='/'||(policy&&policy!=10))return IFS_FS_INVALID;
-    Volume *v=mounted(handle);int rc=writable(v);if(rc)return rc;
+    /* Analysis computes a plan without writing. Execution requires
+     * a new plan on an exclusive writer mount. */
+    Volume *v=mounted(handle);if(!v)return IFS_FS_INVALID;
+    if(v->plan||v->dirty)return IFS_FS_BUSY;
+    int rc=0;
     if(next_token==UINTPTR_MAX)return IFS_FS_BUSY;
     Edit *e;rc=load_edit(v,&e);if(rc)return rc;
     size_t bytes=sizeof(Plan)+(size_t)e->next.files*sizeof(Move)+map_bytes(v);
@@ -71,6 +75,7 @@ static int run_plan(void *handle,void *token,uint64_t *moved)
     Volume *v=mounted(handle);if(!v||!v->plan)return IFS_FS_INVALID;
     Plan *p=v->plan;
     if(p->token!=(uintptr_t)token)return IFS_FS_INVALID;
+    if(v->host.capabilities&IFS_FS_HOST_READ_ONLY)return IFS_FS_ACCESS;
     if(v->dirty||(!moved&&p->done!=p->count))return IFS_FS_BUSY;
     for(unsigned j=0;j<p->count;j++){
         Move x=p->items[j];Edit *e=NULL;
